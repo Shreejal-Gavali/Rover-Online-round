@@ -10,6 +10,10 @@ import websockets
 def main():
     backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "Backend"))
     python_exe = os.path.join(backend_dir, ".venv", "Scripts", "python.exe")
+    if not os.path.exists(python_exe):
+        python_exe = os.path.join(backend_dir, "venv", "Scripts", "python.exe")
+    if not os.path.exists(python_exe):
+        python_exe = sys.executable
 
     print(f"Target Backend: {backend_dir}")
     print(f"Target Python: {python_exe}")
@@ -40,6 +44,10 @@ def main():
 
         if not healthy:
             print("FAIL: Server did not respond on /health within 5s")
+            proc.terminate()
+            stdout_out, stderr_out = proc.communicate(timeout=2)
+            print(f"Server STDERR:\n{stderr_out.decode(errors='ignore') if stderr_out else ''}")
+            print(f"Server STDOUT:\n{stdout_out.decode(errors='ignore') if stdout_out else ''}")
             sys.exit(1)
 
         # 2. Test GET /telemetry

@@ -6,64 +6,146 @@ import { StatusBadge } from "./components/common/StatusBadge";
 import { LocomotionControl } from "./components/driving/LocomotionControl";
 import { ArmControl } from "./components/arm/ArmControl";
 import { EventLog } from "./components/diagnostics/EventLog";
+import { PiMonitoringPanel } from "./components/diagnostics/PiMonitoringPanel";
 
 function App() {
   const {
+    operatorWsStatus,
     pi5GatewayStatus,
     esp32ArmStatus,
     esp32LocomotionStatus,
+    dataLoggerStatus,
     overallStatus,
+    pi5SystemMetrics,
+    armingState,
+    activeFault,
+    wheelRpms,
+    wheelEncoders,
+    wheelStates,
+    roverSpeed,
+    batteryVoltage,
+    dataLoggerReadings,
+    armJoints,
+    armRover,
+    disarmRover,
+    clearFault,
+    sendDriveCommand,
+    sendArmCommand,
     events,
     addEvent,
     clearEvents,
   } = useConnectionAndLogService();
 
+  const isArmed = armingState === "ARMED";
+
   const { activeKeys } = useKeyboardDrive({
     isTabActive: true,
+    isArmed,
+    onDriveIntent: (intent) => {
+      sendDriveCommand(intent);
+    },
     onLogEvent: addEvent,
   });
 
   return (
     <div className="app-shell">
-      {/* 1. Compact Header */}
-      <Header overallStatus={overallStatus} />
+      {/* 1. Header with Software Arm/Disarm Safety Controls */}
+      <Header
+        operatorWsStatus={operatorWsStatus}
+        overallStatus={overallStatus}
+        gatewayStatus={pi5GatewayStatus}
+        armingState={armingState}
+        activeFault={activeFault}
+        onArm={armRover}
+        onDisarm={disarmRover}
+        onClearFault={clearFault}
+      />
 
-      {/* 2. Small Connectivity Section */}
+      {/* 2. Device Connectivity Section (4 Independent Boards/Adapters) */}
       <section className="connectivity-section" aria-label="Device Connectivity">
-        <div className="connectivity-grid">
+        <div
+          className="connectivity-grid"
+          style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}
+        >
+          {/* Card 1: Pi 5 Gateway */}
           <div className="connectivity-card">
             <div className="connectivity-card-header">
               <span className="connectivity-card-title">Raspberry Pi 5 Gateway</span>
               <StatusBadge status={pi5GatewayStatus} />
             </div>
-            <span className="connectivity-card-detail">Direct Link &bull; WebSocket / HTTP</span>
+            <span className="connectivity-card-detail">Direct Link &bull; ws://10.42.0.136:8000/ws/rover</span>
           </div>
 
+          {/* Card 2: ESP32 Locomotion */}
           <div className="connectivity-card">
             <div className="connectivity-card-header">
-              <span className="connectivity-card-title">ESP32 Arm</span>
-              <StatusBadge status={esp32ArmStatus} />
+              <span className="connectivity-card-title">ESP32 Locomotion (6-Wheel)</span>
+              <StatusBadge
+                status={esp32LocomotionStatus}
+                label={esp32LocomotionStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
+              />
             </div>
-            <span className="connectivity-card-detail">USB Serial Link via Gateway &bull; Independent Link</span>
+            <span className="connectivity-card-detail">6 Drive Motors &bull; Hardware Not Attached</span>
           </div>
 
+          {/* Card 3: ESP32 Arm */}
           <div className="connectivity-card">
             <div className="connectivity-card-header">
-              <span className="connectivity-card-title">ESP32 Locomotion</span>
-              <StatusBadge status={esp32LocomotionStatus} />
+              <span className="connectivity-card-title">ESP32 Arm (5-DOF + Gripper)</span>
+              <StatusBadge
+                status={esp32ArmStatus}
+                label={esp32ArmStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
+              />
             </div>
-            <span className="connectivity-card-detail">USB Serial Link via Gateway &bull; Independent Link</span>
+            <span className="connectivity-card-detail">5 Joint Servos + Gripper &bull; Hardware Not Attached</span>
+          </div>
+
+          {/* Card 4: Data Logger */}
+          <div className="connectivity-card">
+            <div className="connectivity-card-header">
+              <span className="connectivity-card-title">Data Logger / Env Sensors</span>
+              <StatusBadge
+                status={dataLoggerStatus}
+                label={dataLoggerStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
+              />
+            </div>
+            <span className="connectivity-card-detail">
+              {dataLoggerStatus === "CONNECTED" && dataLoggerReadings.temp !== undefined
+                ? `${dataLoggerReadings.temp.toFixed(1)}°C • ${dataLoggerReadings.humidity?.toFixed(0) || "--"}% RH`
+                : "Environmental Telemetry &bull; Hardware Not Attached"}
+            </span>
           </div>
         </div>
       </section>
 
-      {/* 3. Two Permanently Visible Side-by-Side Workspaces */}
+      {/* 3. Dedicated Raspberry Pi 5 Host Health & Telemetry Panel */}
+      <section className="pi-monitoring-section" aria-label="Raspberry Pi 5 Host Monitor">
+        <PiMonitoringPanel
+          gatewayStatus={pi5GatewayStatus}
+          metrics={pi5SystemMetrics}
+        />
+      </section>
+
+      {/* 4. Two Side-by-Side Workspaces */}
       <main className="workspaces-container">
-        <LocomotionControl activeKeys={activeKeys} />
-        <ArmControl />
+        <LocomotionControl
+          activeKeys={activeKeys}
+          isArmed={isArmed}
+          wheelRpms={wheelRpms}
+          wheelEncoders={wheelEncoders}
+          wheelStates={wheelStates}
+          roverSpeed={roverSpeed}
+          batteryVoltage={batteryVoltage}
+          onSendDriveIntent={sendDriveCommand}
+        />
+        <ArmControl
+          isArmed={isArmed}
+          armJoints={armJoints}
+          onSendArmCommand={sendArmCommand}
+        />
       </main>
 
-      {/* 4. System Logs Section */}
+      {/* 5. System Logs Section */}
       <section className="system-logs-section" aria-label="System Logs">
         <EventLog events={events} onClear={clearEvents} />
       </section>

@@ -1,0 +1,39 @@
+# ACTIVE HARDWARE CONFIGURATION
+# Configured for Raspberry Pi 5 Gateway on Ubuntu 24.04 LTS (Python 3.12.3)
+# External hardware (drive motors, arm servos, sensors) remains UNCONFIGURED pending physical attachment.
+# Actuator transmission is strictly blocked by default-deny safety interlocks.
+
+system:
+  mode: "HARDWARE"                      # Active mode: HARDWARE (Simulation completely removed from active runtime)
+  hardware_drive_authorized: false      # Software safety gate: Actuator drive disabled pending physical verification
+
+network:
+  backend_host: "0.0.0.0"               # Listen on all interfaces (Windows IP: 10.17.37.111)
+  backend_port: 8000
+  operator_auth_token: "dev-operator-secret-2026"
+  rover_auth_token: "dev-rover-gateway-secret-2026"
+
+watchdogs:
+  operator_heartbeat_timeout_ms: 1000   # Operator command timeout
+  pi_network_timeout_ms: 3000           # Pi 5 gateway Wi-Fi timeout
+  telemetry_staleness_threshold_ms: 3000 # Staleness threshold for hardware telemetry
+
+drive_controller:
+  interface_type: "UNCONFIGURED"        # ESP32 #1: Not yet physically attached
+  port: "UNCONFIGURED"
+  baud_rate: null
+  command_format: "UNCONFIGURED"
+  ack_supported: null
+
+arm_controller:
+  interface_type: "UNCONFIGURED"        # ESP32 #2: Not yet physically attached
+  port: "UNCONFIGURED"
+  baud_rate: null
+  command_format: "UNCONFIGURED"
+  ack_supported: null
+
+data_logger:
+  interface_type: "UNCONFIGURED"        # Environmental logger: Not yet physically attached
+  port: "UNCONFIGURED"
+  baud_rate: null
+  parser_type: "UNCONFIGURED"

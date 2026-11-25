@@ -1,19 +1,66 @@
 import React from "react";
 
-export const RoverTopDown: React.FC = () => {
+export interface RoverWheelMetrics {
+  fl?: number;
+  fr?: number;
+  ml?: number;
+  mr?: number;
+  rl?: number;
+  rr?: number;
+}
+
+interface RoverTopDownProps {
+  wheelRpms?: RoverWheelMetrics;
+  wheelEncoders?: Record<string, number | undefined>;
+  wheelStates?: Record<string, string | undefined>;
+  speed?: number;
+  activeDirection?: string | null;
+}
+
+export const RoverTopDown: React.FC<RoverTopDownProps> = ({
+  wheelRpms,
+  wheelEncoders: _wheelEncoders,
+  wheelStates,
+  speed: _speed,
+  activeDirection,
+}) => {
+  const getWheelFill = (wheelName: string) => {
+    const key = wheelName.toLowerCase();
+    const st = wheelStates?.[key];
+    if (st === "FAULT") {
+      return "#3a1619";
+    }
+    if (st === "RUNNING" || activeDirection) {
+      return "#1f3b2d"; // Highlight when active
+    }
+    return "#262c33";
+  };
+
+  const getWheelStroke = (wheelName: string) => {
+    const key = wheelName.toLowerCase();
+    const st = wheelStates?.[key];
+    if (st === "FAULT") {
+      return "#f85149";
+    }
+    if (st === "RUNNING" || activeDirection) {
+      return "#3fb950";
+    }
+    return "#505a66";
+  };
+
   return (
     <div className="rover-top-down-container">
       <div className="schematic-header">
-        <span className="schematic-title">CHASSIS ORIENTATION REFERENCE</span>
+        <span className="schematic-title">CHASSIS ORIENTATION REFERENCE (6-WHEEL ROCKER-BOGIE)</span>
         <span className="schematic-tag">TOP-DOWN</span>
       </div>
 
       <div className="rover-canvas-wrapper">
         <svg
           className="rover-svg"
-          viewBox="0 0 320 320"
+          viewBox="0 0 340 330"
           role="img"
-          aria-label="Top-down structural diagram of the rover chassis"
+          aria-label="Top-down structural diagram of the 6-wheel rocker-bogie rover chassis"
         >
           <defs>
             <pattern
@@ -32,49 +79,144 @@ export const RoverTopDown: React.FC = () => {
           </defs>
 
           {/* Blueprint background grid */}
-          <rect width="320" height="320" fill="url(#rover-grid)" />
+          <rect width="340" height="330" fill="url(#rover-grid)" />
 
           {/* Reference coordinate axes */}
-          <line x1="160" y1="20" x2="160" y2="300" stroke="#252b31" strokeDasharray="3 3" />
-          <line x1="20" y1="160" x2="300" y2="160" stroke="#252b31" strokeDasharray="3 3" />
+          <line x1="170" y1="15" x2="170" y2="315" stroke="#252b31" strokeDasharray="3 3" />
+          <line x1="15" y1="165" x2="325" y2="165" stroke="#252b31" strokeDasharray="3 3" />
 
-          {/* Front Direction Indicator */}
-          <g transform="translate(160, 42)">
-            <polygon points="0,-12 -8,4 8,4" fill="#6c7784" />
-            <text x="0" y="16" fill="#88939e" fontSize="9" textAnchor="middle" letterSpacing="1">
+          {/* Forward Direction Indicator */}
+          <g transform="translate(170, 32)">
+            <polygon points="0,-10 -7,4 7,4" fill="#58a6ff" />
+            <text x="0" y="15" fill="#88939e" fontSize="9" textAnchor="middle" letterSpacing="1">
               FORWARD
             </text>
           </g>
 
-          {/* Suspension / Axle struts */}
-          {/* Front axle */}
-          <line x1="75" y1="95" x2="245" y2="95" stroke="#3d454f" strokeWidth="4" />
-          {/* Rear axle */}
-          <line x1="75" y1="225" x2="245" y2="225" stroke="#3d454f" strokeWidth="4" />
+          {/* Rocker-Bogie Suspension Linkages (Left Side) */}
+          {/* Main Rocker Arm (FL to Differential Pivot) */}
+          <line x1="60" y1="65" x2="85" y2="155" stroke="#3d454f" strokeWidth="4" />
+          {/* Bogie Link (ML to RR bogie pivot to RL) */}
+          <line x1="85" y1="155" x2="60" y2="160" stroke="#485361" strokeWidth="3" />
+          <line x1="60" y1="160" x2="60" y2="255" stroke="#3d454f" strokeWidth="4" />
+          {/* Rocker differential main pivot */}
+          <circle cx="85" cy="155" r="5" fill="#2d333b" stroke="#58a6ff" strokeWidth="1.5" />
 
-          {/* 4 Wheels (Drive Units) */}
-          {/* Front-Left Wheel */}
-          <rect x="50" y="70" width="28" height="50" rx="4" fill="#262c33" stroke="#505a66" strokeWidth="2" />
-          <text x="64" y="99" fill="#88939e" fontSize="8" textAnchor="middle">FL</text>
+          {/* Rocker-Bogie Suspension Linkages (Right Side) */}
+          {/* Main Rocker Arm (FR to Differential Pivot) */}
+          <line x1="280" y1="65" x2="255" y2="155" stroke="#3d454f" strokeWidth="4" />
+          {/* Bogie Link (MR to bogie pivot to RR) */}
+          <line x1="255" y1="155" x2="280" y2="160" stroke="#485361" strokeWidth="3" />
+          <line x1="280" y1="160" x2="280" y2="255" stroke="#3d454f" strokeWidth="4" />
+          {/* Rocker differential main pivot */}
+          <circle cx="255" cy="155" r="5" fill="#2d333b" stroke="#58a6ff" strokeWidth="1.5" />
 
-          {/* Front-Right Wheel */}
-          <rect x="242" y="70" width="28" height="50" rx="4" fill="#262c33" stroke="#505a66" strokeWidth="2" />
-          <text x="256" y="99" fill="#88939e" fontSize="8" textAnchor="middle">FR</text>
+          {/* Transverse Crossbar & Differential Bar */}
+          <line x1="85" y1="155" x2="255" y2="155" stroke="#2d333b" strokeWidth="3" strokeDasharray="4 2" />
 
-          {/* Rear-Left Wheel */}
-          <rect x="50" y="200" width="28" height="50" rx="4" fill="#262c33" stroke="#505a66" strokeWidth="2" />
-          <text x="64" y="229" fill="#88939e" fontSize="8" textAnchor="middle">RL</text>
+          {/* 6 Drive Wheels */}
+          {/* 1. Front-Left (FL) */}
+          <rect
+            x="45"
+            y="42"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("FL")}
+            stroke={getWheelStroke("FL")}
+            strokeWidth="2"
+          />
+          <text x="59" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FL</text>
+          {wheelRpms?.fl !== undefined && (
+            <text x="36" y="69" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.fl} rpm</text>
+          )}
 
-          {/* Rear-Right Wheel */}
-          <rect x="242" y="200" width="28" height="50" rx="4" fill="#262c33" stroke="#505a66" strokeWidth="2" />
-          <text x="256" y="229" fill="#88939e" fontSize="8" textAnchor="middle">RR</text>
+          {/* 2. Middle-Left (ML) */}
+          <rect
+            x="45"
+            y="137"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("ML")}
+            stroke={getWheelStroke("ML")}
+            strokeWidth="2"
+          />
+          <text x="59" y="164" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">ML</text>
+          {wheelRpms?.ml !== undefined && (
+            <text x="36" y="164" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.ml} rpm</text>
+          )}
+
+          {/* 3. Rear-Left (RL) */}
+          <rect
+            x="45"
+            y="232"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("RL")}
+            stroke={getWheelStroke("RL")}
+            strokeWidth="2"
+          />
+          <text x="59" y="259" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">RL</text>
+          {wheelRpms?.rl !== undefined && (
+            <text x="36" y="259" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.rl} rpm</text>
+          )}
+
+          {/* 4. Front-Right (FR) */}
+          <rect
+            x="267"
+            y="42"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("FR")}
+            stroke={getWheelStroke("FR")}
+            strokeWidth="2"
+          />
+          <text x="281" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FR</text>
+          {wheelRpms?.fr !== undefined && (
+            <text x="303" y="69" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.fr} rpm</text>
+          )}
+
+          {/* 5. Middle-Right (MR) */}
+          <rect
+            x="267"
+            y="137"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("MR")}
+            stroke={getWheelStroke("MR")}
+            strokeWidth="2"
+          />
+          <text x="281" y="164" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">MR</text>
+          {wheelRpms?.mr !== undefined && (
+            <text x="303" y="164" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.mr} rpm</text>
+          )}
+
+          {/* 6. Rear-Right (RR) */}
+          <rect
+            x="267"
+            y="232"
+            width="28"
+            height="46"
+            rx="4"
+            fill={getWheelFill("RR")}
+            stroke={getWheelStroke("RR")}
+            strokeWidth="2"
+          />
+          <text x="281" y="259" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">RR</text>
+          {wheelRpms?.rr !== undefined && (
+            <text x="303" y="259" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.rr} rpm</text>
+          )}
 
           {/* Main Chassis Body */}
           <rect
-            x="95"
-            y="75"
+            x="105"
+            y="70"
             width="130"
-            height="170"
+            height="180"
             rx="8"
             fill="#161a1e"
             stroke="#5c6775"
@@ -83,21 +225,24 @@ export const RoverTopDown: React.FC = () => {
 
           {/* Electronics bay outline */}
           <rect
-            x="110"
-            y="110"
-            width="100"
-            height="100"
+            x="118"
+            y="105"
+            width="104"
+            height="110"
             rx="4"
             fill="#1c2127"
             stroke="#3a424c"
             strokeWidth="1"
             strokeDasharray="4 2"
           />
-          <text x="160" y="145" fill="#6f7a87" fontSize="9" textAnchor="middle" letterSpacing="0.8">
+          <text x="170" y="142" fill="#6f7a87" fontSize="9" fontWeight="bold" textAnchor="middle" letterSpacing="0.8">
             ELECTRONICS BAY
           </text>
-          <text x="160" y="160" fill="#4d5560" fontSize="8" textAnchor="middle">
-            (RPI 5 / ESP32 SERIAL)
+          <text x="170" y="157" fill="#4d5560" fontSize="8" textAnchor="middle">
+            (RPI 5 GATEWAY ONLY)
+          </text>
+          <text x="170" y="185" fill="#8b949e" fontSize="9" fontWeight="bold" textAnchor="middle">
+            MOTORS: NOT CONNECTED
           </text>
         </svg>
       </div>

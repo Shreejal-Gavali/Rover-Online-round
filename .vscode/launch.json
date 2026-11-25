@@ -1,0 +1,30 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Python: FastAPI Backend",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": [
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000",
+        "--reload"
+      ],
+      "cwd": "${workspaceFolder}/Backend",
+      "jinja": true,
+      "justMyCode": true
+    },
+    {
+      "name": "Python: WebSocket Client",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/Backend/websocket_client.py",
+      "cwd": "${workspaceFolder}/Backend",
+      "console": "integratedTerminal"
+    }
+  ]
+}

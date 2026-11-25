@@ -1,23 +1,46 @@
+import time
 from datetime import datetime, timezone, timedelta
+from typing import Optional, Dict
+from app.core.config import settings
 from app.schemas.telemetry import TelemetryMessage, TelemetryValue
+from app.db.database import Database, get_db
 
 
 class StateManager:
     """
     Maintains the latest accepted telemetry samples.
 
-    Stores validated telemetry in memory.
+    Stores validated telemetry in memory and persists to SQLite.
     Rejects duplicate and out-of-order samples per (source, name).
     Rejects excessively future-dated samples.
     """
 
-    def __init__(self, future_skew_tolerance_seconds: float = 5.0):
+    def __init__(
+        self,
+        future_skew_tolerance_seconds: float = 5.0,
+        db: Optional[Database] = None,
+    ):
         self._telemetry: dict[tuple[str, str], TelemetryValue] = {}
         self._last_sequence: dict[tuple[str, str], int] = {}
         self._mode_context = None
         self._last_message_time: datetime | None = None
-        self._data_source: str = "unknown"
+        self._data_source: str = "hardware"
+        self._last_hardware_telemetry_time: float = 0.0
+        self._pi5_system_metrics: Optional[Dict[str, Any]] = None
         self._future_tolerance = timedelta(seconds=future_skew_tolerance_seconds)
+        self.db = db
+        self._devices_override: Optional[Dict[str, bool]] = None
+        self._last_db_persist_time: float = 0.0
+        self._db_persist_interval_seconds: float = 5.0
+
+    def set_devices_override(self, devices: Optional[Dict[str, bool]]):
+        self._devices_override = devices
+
+    def set_pi5_system_metrics(self, metrics: Dict[str, Any]):
+        self._pi5_system_metrics = metrics
+
+    def get_data_source(self) -> str:
+        return self._data_source
 
     def update(self, message: TelemetryMessage) -> int:
         """
@@ -32,11 +55,13 @@ class StateManager:
     def update_detailed(self, message: TelemetryMessage) -> dict:
         """
         Accept newer telemetry samples with detailed acceptance and rejection metrics.
+        Persists accepted samples to SQLite database if database is configured.
         """
         now = datetime.now(timezone.utc)
         accepted = 0
         rejected = 0
         rejection_reasons = []
+        accepted_samples_dict = []
 
         # Check message-level timestamp
         msg_time = message.timestamp
@@ -48,6 +73,7 @@ class StateManager:
                 "accepted": 0,
                 "rejected": len(message.telemetry),
                 "rejection_reasons": ["Message timestamp is excessively future-dated"],
+                "accepted_samples": [],
             }
 
         for sample in message.telemetry:
@@ -81,37 +107,112 @@ class StateManager:
             self._telemetry[key] = sample
             self._last_sequence[key] = sample.sequence
             accepted += 1
+            accepted_samples_dict.append(sample.model_dump(mode="json"))
 
         if accepted > 0:
             self._mode_context = message.mode_context
             self._last_message_time = message.timestamp
-            self._data_source = message.source
+
+            # Correction 4: Require valid, accepted hardware telemetry before marking hardware active
+            is_hardware_packet = (
+                message.source in ("pi5_gateway", "hardware")
+                or any(s.source in ("pi5_gateway", "hardware") for s in message.telemetry)
+            )
+            if is_hardware_packet:
+                self._last_hardware_telemetry_time = now.timestamp()
+                self._data_source = "hardware"
+            elif self._last_hardware_telemetry_time == 0.0:
+                self._data_source = message.source
+
+            # Persist to database (throttled to avoid high-frequency disk I/O)
+            if self.db:
+                current_time = now.timestamp()
+                if (current_time - self._last_db_persist_time) >= self._db_persist_interval_seconds:
+                    try:
+                        self.db.log_telemetry_batch(accepted_samples_dict)
+                        self._last_db_persist_time = current_time
+                    except Exception:
+                        pass
 
         return {
             "accepted": accepted,
             "rejected": rejected,
             "rejection_reasons": rejection_reasons,
+            "accepted_samples": accepted_samples_dict,
+        }
+
+    def get_devices(self) -> Dict[str, bool]:
+        if self._devices_override is not None:
+            return dict(self._devices_override)
+
+        from app.safety.safety_engine import safety_engine
+        from app.schemas.device import LinkStateEnum
+
+        pi_connected = (safety_engine.gateway_link == LinkStateEnum.CONNECTED)
+        drive_connected = (safety_engine.drive_controller_link == LinkStateEnum.CONNECTED)
+        arm_connected = (safety_engine.arm_controller_link == LinkStateEnum.CONNECTED)
+        data_logger_connected = (safety_engine.data_logger_link == LinkStateEnum.CONNECTED)
+
+        return {
+            "pi5_gateway": pi_connected,
+            "esp32_locomotion": drive_connected,
+            "esp32_arm": arm_connected,
+            "data_logger": data_logger_connected,
         }
 
     def get_snapshot(self) -> dict:
         """
         Return the authoritative rover state.
-
-        This JSON-compatible structure is shared by HTTP and WebSocket.
+        Never silently substitutes simulation data for hardware telemetry.
+        Detects stale hardware telemetry explicitly and reports real gateway status.
         """
-        # Determine data_source from accepted telemetry if available
-        data_source = self._data_source
-        if self._telemetry:
-            sources = {s.source for s in self._telemetry.values()}
-            if "simulator" in sources and len(sources) == 1:
-                data_source = "simulator"
-            elif any("hardware" in s or "pi" in s or "mega" in s for s in sources):
+        from app.safety.safety_engine import safety_engine
+        from app.schemas.device import LinkStateEnum
+
+        pi_connected = (safety_engine.gateway_link == LinkStateEnum.CONNECTED)
+        staleness_ms = settings.watchdogs.telemetry_staleness_threshold_ms
+        is_stale = False
+
+        if self._last_hardware_telemetry_time > 0.0:
+            if staleness_ms:
+                elapsed_sec = time.time() - self._last_hardware_telemetry_time
+                if elapsed_sec > (staleness_ms / 1000.0):
+                    data_source = "hardware_stale"
+                    is_stale = True
+                else:
+                    data_source = "hardware"
+            else:
                 data_source = "hardware"
+        elif pi_connected:
+            data_source = "hardware_waiting"
+        elif settings.mode == "SIMULATION":
+            data_source = "simulator"
+        else:
+            data_source = "hardware_offline"
+
+        link_state = "DISCONNECTED"
+        if pi_connected:
+            link_state = "STALE" if is_stale else "CONNECTED"
+
+        gateway_status = {
+            "connected": pi_connected,
+            "link_state": link_state,
+            "last_heartbeat": safety_engine._last_rover_heartbeat if pi_connected else None,
+            "telemetry_age_seconds": (
+                round(time.time() - self._last_hardware_telemetry_time, 2)
+                if self._last_hardware_telemetry_time > 0
+                else None
+            ),
+            "system_metrics": self._pi5_system_metrics,
+        }
 
         return {
             "schema_version": "1.0",
             "message_type": "telemetry_snapshot",
             "data_source": data_source,
+            "devices": self.get_devices(),
+            "gateway_status": gateway_status,
+            "system_metrics": self._pi5_system_metrics,
             "last_message_time": (
                 self._last_message_time.isoformat()
                 if self._last_message_time
@@ -134,4 +235,7 @@ class StateManager:
         self._last_sequence.clear()
         self._mode_context = None
         self._last_message_time = None
-        self._data_source = "simulator"
+        self._data_source = "hardware"
+        self._last_hardware_telemetry_time = 0.0
+        self._pi5_system_metrics = None
+        self._devices_override = None

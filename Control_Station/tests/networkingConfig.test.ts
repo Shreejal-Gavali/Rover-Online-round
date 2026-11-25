@@ -15,17 +15,17 @@ describe("Networking Configuration", () => {
   test("derives correct WebSocket URL from HTTP URL if WS URL omitted", () => {
     const httpTarget = "http://192.168.1.150:8000";
     const url = new URL(httpTarget);
-    const derivedWs = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/ws`;
+    const derivedWs = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/ws/operator`;
 
-    expect(derivedWs).toBe("ws://192.168.1.150:8000/ws");
+    expect(derivedWs).toBe("ws://192.168.1.150:8000/ws/operator");
   });
 
   test("derives secure WebSocket URL for https", () => {
     const httpsTarget = "https://rover.groundsegment.org";
     const url = new URL(httpsTarget);
-    const derivedWs = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/ws`;
+    const derivedWs = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}/ws/operator`;
 
-    expect(derivedWs).toBe("wss://rover.groundsegment.org/ws");
+    expect(derivedWs).toBe("wss://rover.groundsegment.org/ws/operator");
   });
 });
 

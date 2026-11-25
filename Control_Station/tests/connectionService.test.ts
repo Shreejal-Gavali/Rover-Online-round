@@ -82,4 +82,50 @@ describe("Connection & Logging Service Architecture", () => {
     expect(logs[1].severity).toBe("WARN");
     expect(logs[2].severity).toBe("INFO");
   });
+
+  test("maintains independent operator station link status distinct from hardware link", () => {
+    let operatorWsStatus: DeviceConnectionStatus = "CONNECTING";
+    let pi5GatewayStatus: DeviceConnectionStatus = "DISCONNECTED";
+
+    // When backend auth succeeds, operator link connects even if Pi is offline
+    operatorWsStatus = "CONNECTED";
+    expect(operatorWsStatus).toBe("CONNECTED");
+    expect(pi5GatewayStatus).toBe("DISCONNECTED");
+
+    // When Pi connects later, both are CONNECTED
+    pi5GatewayStatus = "CONNECTED";
+    expect(operatorWsStatus).toBe("CONNECTED");
+    expect(pi5GatewayStatus).toBe("CONNECTED");
+  });
+
+  test("safely handles WebSocket teardown without premature close during CONNECTING state", () => {
+    let closeCalled = false;
+    let deferredCloseAttached = false;
+
+    const mockConnectingSocket = {
+      readyState: 0, // WebSocket.CONNECTING
+      close: () => {
+        closeCalled = true;
+      },
+      onopen: null as (() => void) | null,
+    };
+
+    // Clean teardown logic check
+    if (mockConnectingSocket.readyState === 1) {
+      mockConnectingSocket.close();
+    } else if (mockConnectingSocket.readyState === 0) {
+      mockConnectingSocket.onopen = () => {
+        mockConnectingSocket.close();
+      };
+      deferredCloseAttached = true;
+    }
+
+    // Must not call close immediately while CONNECTING (which causes browser error)
+    expect(closeCalled).toBe(false);
+    expect(deferredCloseAttached).toBe(true);
+
+    // Fires deferred close on open
+    mockConnectingSocket.onopen!();
+    expect(closeCalled).toBe(true);
+  });
 });

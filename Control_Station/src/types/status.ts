@@ -17,6 +17,7 @@ export type DeviceConnectionStatus =
   | "DISCONNECTED"
   | "CONNECTING"
   | "RECONNECTING"
+  | "STALE"
   | "UNAVAILABLE";
 
 export type TelemetrySourceType =
@@ -39,4 +40,22 @@ export interface DeviceConnectivity {
   pi5Gateway: DeviceConnectionStatus;
   esp32Arm: DeviceConnectionStatus;
   esp32Locomotion: DeviceConnectionStatus;
+  dataLogger: DeviceConnectionStatus;
+}
+
+export interface Pi5SystemMetrics {
+  cpuTemp?: number;
+  cpuUsage?: number;
+  ramTotalMb?: number;
+  ramUsedMb?: number;
+  ramAvailableMb?: number;
+  ramPercent?: number;
+  diskTotalGb?: number;
+  diskUsedGb?: number;
+  diskFreeGb?: number;
+  diskPercent?: number;
+  uptimeSeconds?: number;
+  softwareHealth?: string;
+  timestamp?: string;
+  telemetryAgeSeconds?: number;
 }

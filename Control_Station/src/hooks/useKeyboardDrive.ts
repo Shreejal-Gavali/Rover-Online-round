@@ -1,8 +1,10 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import type { EventSeverity, EventSource } from "../types/events";
 
 interface UseKeyboardDriveProps {
   isTabActive?: boolean;
+  isArmed?: boolean;
+  onDriveIntent?: (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP") => void;
   onLogEvent?: (severity: EventSeverity, source: EventSource, description: string) => void;
 }
 
@@ -18,12 +20,35 @@ function isTextInputElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-export function useKeyboardDrive({ isTabActive = true, onLogEvent }: UseKeyboardDriveProps = {}) {
+export function useKeyboardDrive({
+  isTabActive = true,
+  isArmed = false,
+  onDriveIntent,
+  onLogEvent,
+}: UseKeyboardDriveProps = {}) {
   const [activeKeys, setActiveKeys] = useState<DriveKey[]>([]);
+  const isArmedRef = useRef(isArmed);
+  isArmedRef.current = isArmed;
+
+  const resolveIntent = (keys: DriveKey[]): "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP" => {
+    if (keys.includes("w")) return "FORWARD";
+    if (keys.includes("s")) return "REVERSE";
+    if (keys.includes("a")) return "LEFT";
+    if (keys.includes("d")) return "RIGHT";
+    return "STOP";
+  };
 
   const clearAllKeys = useCallback(() => {
-    setActiveKeys((prev) => (prev.length > 0 ? [] : prev));
-  }, []);
+    setActiveKeys((prev) => {
+      if (prev.length > 0) {
+        if (isArmedRef.current && onDriveIntent) {
+          onDriveIntent("STOP");
+        }
+        return [];
+      }
+      return prev;
+    });
+  }, [onDriveIntent]);
 
   useEffect(() => {
     if (!isTabActive) {
@@ -31,15 +56,8 @@ export function useKeyboardDrive({ isTabActive = true, onLogEvent }: UseKeyboard
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      // 1. Ignore if typing in text inputs, textareas, selects, or editable elements
-      if (isTextInputElement(event.target)) {
-        return;
-      }
-
-      // 2. Ignore browser key-repeat events to prevent stuck states or flood
-      if (event.repeat) {
-        return;
-      }
+      if (isTextInputElement(event.target)) return;
+      if (event.repeat) return;
 
       const key = event.key.toLowerCase();
 
@@ -49,11 +67,14 @@ export function useKeyboardDrive({ isTabActive = true, onLogEvent }: UseKeyboard
         setActiveKeys((prev) => {
           if (prev.includes(key as DriveKey)) return prev;
           const updated = [...prev, key as DriveKey];
-          onLogEvent?.(
-            "INFO",
-            "DRIVE_INPUT",
-            `Drive input: '${key.toUpperCase()}' (transmission DISABLED)`
-          );
+          const intent = resolveIntent(updated);
+
+          if (isArmedRef.current && onDriveIntent) {
+            onDriveIntent(intent);
+            onLogEvent?.("INFO", "DRIVE_INPUT", `Drive intent: ${intent} [${updated.join(",").toUpperCase()}] (ARMED • TRANSMITTED)`);
+          } else {
+            onLogEvent?.("INFO", "DRIVE_INPUT", `Drive input: '${key.toUpperCase()}' (TRANSMISSION INHIBITED - DISARMED)`);
+          }
           return updated;
         });
       }
@@ -67,12 +88,15 @@ export function useKeyboardDrive({ isTabActive = true, onLogEvent }: UseKeyboard
 
         setActiveKeys((prev) => {
           const updated = prev.filter((k) => k !== key);
+          const intent = resolveIntent(updated);
+          if (isArmedRef.current && onDriveIntent) {
+            onDriveIntent(intent);
+          }
           return updated;
         });
       }
     };
 
-    // 3. Clear pressed-key state when window loses focus (preventing keys stuck down)
     const handleBlur = () => {
       clearAllKeys();
       onLogEvent?.("INFO", "DRIVE_INPUT", "Window blur detected: cleared all active drive keys.");
@@ -88,7 +112,22 @@ export function useKeyboardDrive({ isTabActive = true, onLogEvent }: UseKeyboard
       window.removeEventListener("blur", handleBlur);
       clearAllKeys();
     };
-  }, [isTabActive, clearAllKeys, onLogEvent]);
+  }, [isTabActive, clearAllKeys, onDriveIntent, onLogEvent]);
+
+  // Continuous keep-alive transmission while keys remain held down
+  useEffect(() => {
+    if (!isArmed || activeKeys.length === 0 || !onDriveIntent) return;
+    const intent = resolveIntent(activeKeys);
+    if (intent === "STOP") return;
+
+    const interval = setInterval(() => {
+      if (isArmedRef.current && onDriveIntent) {
+        onDriveIntent(intent);
+      }
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [isArmed, activeKeys, onDriveIntent]);
 
   return {
     activeKeys,

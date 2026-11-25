@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:integration": "..\\Backend\\.venv\\Scripts\\python.exe tests/verify_live_backend.py",
+    "test:integration": "..\\Backend\\venv\\Scripts\\python.exe tests/verify_live_backend.py",
     "test:all": "npm test && npm run test:integration",
     "preview": "vite preview"
   },

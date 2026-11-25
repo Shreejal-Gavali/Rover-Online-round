@@ -566,8 +566,8 @@ body {
 }
 
 .wasd-key {
-  width: 52px;
-  height: 52px;
+  width: 54px;
+  height: 54px;
   background-color: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
@@ -577,6 +577,28 @@ body {
   justify-content: center;
   box-shadow: 0 3px 0 #181d22;
   transition: all 0.08s ease-in-out;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wasd-key:hover:not(.disabled) {
+  background-color: var(--bg-surface-elevated);
+  border-color: #58a6ff;
+}
+
+.wasd-key:active:not(.disabled),
+.wasd-key.active {
+  background-color: #163a23 !important;
+  border-color: #3fb950 !important;
+  box-shadow: 0 1px 0 #238636 !important;
+  transform: translateY(2px);
+}
+
+.wasd-key.disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+  box-shadow: none;
 }
 
 .wasd-key .key-char {
@@ -593,19 +615,12 @@ body {
   margin-top: 3px;
 }
 
-.wasd-key.active {
-  background-color: #2b3947;
-  border-color: var(--accent-blue);
-  box-shadow: 0 1px 0 var(--accent-blue);
-  transform: translateY(2px);
-}
-
 .wasd-key.active .key-char {
-  color: #ffffff;
+  color: #3fb950;
 }
 
 .wasd-key.active .key-direction {
-  color: var(--accent-blue);
+  color: #7ee787;
 }
 
 .wasd-legend {
@@ -868,7 +883,13 @@ body {
 
 .arm-range-input {
   width: 100%;
-  accent-color: var(--text-muted);
+  accent-color: #58a6ff;
+  opacity: 1;
+  cursor: pointer;
+}
+
+.arm-range-input:disabled,
+.arm-range-input.disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
@@ -905,12 +926,25 @@ body {
   background-color: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  color: var(--text-muted);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.8px;
+  cursor: pointer;
+  opacity: 1;
+  transition: all 0.15s ease;
+}
+
+.gripper-btn:hover:not(:disabled) {
+  border-color: #58a6ff;
+  background: var(--bg-surface-elevated);
+}
+
+.gripper-btn:disabled,
+.gripper-btn.disabled {
   cursor: not-allowed;
   opacity: 0.4;
+  color: var(--text-muted);
 }
 
 .gripper-slider-wrapper {
@@ -1465,15 +1499,28 @@ body {
   letter-spacing: 1px;
   border-radius: 4px;
   background: var(--bg-card);
-  color: var(--text-secondary);
+  color: var(--text-primary);
   border: 1px solid var(--border-medium);
-  cursor: not-allowed;
+  cursor: pointer;
   text-transform: uppercase;
-  transition: all 0.2s ease;
+  transition: all 0.15s ease;
 }
 
-.control-btn.disabled {
-  opacity: 0.65;
+.control-btn:hover:not(:disabled):not(.disabled) {
+  background: var(--bg-surface-elevated);
+  border-color: #58a6ff;
+  color: #58a6ff;
+}
+
+.control-btn:active:not(:disabled):not(.disabled) {
+  transform: translateY(1px);
+}
+
+.control-btn.disabled,
+.control-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+  color: var(--text-muted);
 }
 
 .control-btn.stop-btn {
@@ -1481,6 +1528,12 @@ body {
   background: #2b1315;
   border-color: #57262a;
   color: #ff7d7d;
+}
+
+.control-btn.stop-btn:hover:not(:disabled):not(.disabled) {
+  background: #44181a;
+  border-color: #da3633;
+  color: #ffa1a1;
 }
 
 /* Arm Content */
@@ -1543,23 +1596,48 @@ body {
 }
 
 .jog-btn {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 4px;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-  font-size: 14px;
+  color: #58a6ff;
+  font-size: 16px;
   font-weight: 700;
-  cursor: not-allowed;
+  cursor: pointer;
   display: grid;
   place-items: center;
+  transition: all 0.15s ease;
+}
+
+.jog-btn:hover:not(:disabled):not(.disabled) {
+  background: #172338;
+  color: #79c0ff;
+  border-color: #1f6feb;
+}
+
+.jog-btn:active:not(:disabled):not(.disabled) {
+  transform: scale(0.92);
+}
+
+.jog-btn:disabled,
+.jog-btn.disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+  color: var(--text-muted);
+  border-color: var(--border-subtle);
 }
 
 .arm-range-input {
-  width: 120px;
-  accent-color: var(--accent-blue);
-  opacity: 0.6;
+  width: 130px;
+  accent-color: #58a6ff;
+  opacity: 1;
+  cursor: pointer;
+}
+
+.arm-range-input:disabled,
+.arm-range-input.disabled {
+  opacity: 0.35;
   cursor: not-allowed;
 }
 

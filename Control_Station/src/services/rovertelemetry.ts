@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
-import type { DeviceConnectionStatus, SystemStatus } from "../types/status";
+import type { DeviceConnectionStatus, SystemStatus, Pi5SystemMetrics } from "../types/status";
 import type { LogEvent, EventSeverity, EventSource } from "../types/events";
 import {
   validateSnapshot,
@@ -10,17 +10,43 @@ import {
 export interface NetworkConfig {
   httpBaseUrl: string;
   wsUrl: string;
+  operatorToken: string;
   validationConfig: ValidationConfig;
+}
+
+export interface RoverWheelMetrics {
+  fl?: number;
+  fr?: number;
+  ml?: number;
+  mr?: number;
+  rl?: number;
+  rr?: number;
+}
+
+export interface RoverWheelEncoders {
+  [key: string]: number | undefined;
+  fl?: number;
+  fr?: number;
+  ml?: number;
+  mr?: number;
+  rl?: number;
+  rr?: number;
+}
+
+export interface RoverWheelStates {
+  [key: string]: string | undefined;
+  fl?: string;
+  fr?: string;
+  ml?: string;
+  mr?: string;
+  rl?: string;
+  rr?: string;
 }
 
 const RECONNECT_DELAY_MS = 2500;
 const CONNECTION_TIMEOUT_MS = 5000;
 const MAX_LOG_EVENTS = 200;
 
-/**
- * Resolves network and validation configuration from environment variables
- * with robust fallbacks.
- */
 export function resolveNetworkConfig(): NetworkConfig {
   const httpBaseUrl =
     (typeof import.meta !== "undefined" &&
@@ -38,11 +64,16 @@ export function resolveNetworkConfig(): NetworkConfig {
     try {
       const url = new URL(httpBaseUrl);
       const wsProtocol = url.protocol === "https:" ? "wss:" : "ws:";
-      wsUrl = `${wsProtocol}//${url.host}/ws`;
+      wsUrl = `${wsProtocol}//${url.host}/ws/operator`;
     } catch {
-      wsUrl = "ws://127.0.0.1:8000/ws";
+      wsUrl = "ws://127.0.0.1:8000/ws/operator";
     }
   }
+
+  const operatorToken =
+    (typeof import.meta !== "undefined" &&
+      import.meta.env?.VITE_OPERATOR_TOKEN) ||
+    "dev-operator-secret-2026";
 
   const freshnessThresholdMs = Number(
     (typeof import.meta !== "undefined" &&
@@ -59,6 +90,7 @@ export function resolveNetworkConfig(): NetworkConfig {
   return {
     httpBaseUrl,
     wsUrl,
+    operatorToken,
     validationConfig: {
       freshnessThresholdMs: isNaN(freshnessThresholdMs)
         ? 3000
@@ -71,11 +103,49 @@ export function resolveNetworkConfig(): NetworkConfig {
 }
 
 export interface ConnectionAndLogServiceState {
-  // Device connectivity states (strictly independent)
+  // Operator WebSocket connection status to Windows Backend
+  operatorWsStatus: DeviceConnectionStatus;
+
+  // Device connectivity states (all 4 independent)
   pi5GatewayStatus: DeviceConnectionStatus;
   esp32ArmStatus: DeviceConnectionStatus;
   esp32LocomotionStatus: DeviceConnectionStatus;
+  dataLoggerStatus: DeviceConnectionStatus;
   overallStatus: SystemStatus;
+  pi5SystemMetrics?: Pi5SystemMetrics | null;
+
+  // Software arming state
+  armingState: "DISARMED" | "ARMED" | "FAULT_LATCHED";
+  activeFault: string | null;
+
+  // Live 6-wheel telemetry
+  wheelRpms: RoverWheelMetrics;
+  wheelEncoders: RoverWheelEncoders;
+  wheelStates: RoverWheelStates;
+  roverSpeed: number;
+  batteryVoltage: number;
+  dataLoggerReadings: {
+    temp?: number;
+    humidity?: number;
+    pressure?: number;
+  };
+
+  // Arm joints telemetry
+  armJoints: {
+    baseYaw?: number;
+    shoulderPitch?: number;
+    elbowPitch?: number;
+    wristPitch?: number;
+    wristRoll?: number;
+    gripper?: number;
+  };
+
+  // Actions
+  armRover: () => Promise<boolean>;
+  disarmRover: () => Promise<boolean>;
+  clearFault: () => Promise<boolean>;
+  sendDriveCommand: (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP", throttle?: number) => Promise<boolean>;
+  sendArmCommand: (targets: Array<{ actuator_id: string; target_value: number; unit?: string }>) => Promise<boolean>;
 
   // Timestamped logs
   events: LogEvent[];
@@ -89,22 +159,17 @@ export interface ConnectionAndLogServiceState {
   lastMessageReceived?: string | null;
 }
 
-/**
- * Dedicated Connection and Logging Service.
- * Manages operator communication link to the Raspberry Pi 5 Gateway.
- * Reports independent status for:
- * 1. Raspberry Pi 5 Gateway
- * 2. ESP32 Arm (via USB Serial on Pi 5)
- * 3. ESP32 Locomotion (via USB Serial on Pi 5)
- *
- * ESP32 connectivity is NEVER inferred from Gateway connectivity.
- * Retains backend simulation validation while ensuring simulation remains isolated from hardware.
- */
-export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>): ConnectionAndLogServiceState {
+export function useConnectionAndLogService(
+  customConfig?: Partial<NetworkConfig>
+): ConnectionAndLogServiceState {
   const [resolvedConfig] = useState<NetworkConfig>(() => ({
     ...resolveNetworkConfig(),
     ...customConfig,
   }));
+
+  // Operator WebSocket connection state to Windows Backend
+  const [operatorWsStatus, setOperatorWsStatus] =
+    useState<DeviceConnectionStatus>("CONNECTING");
 
   // Independent device connection states
   const [pi5GatewayStatus, setPi5GatewayStatus] =
@@ -113,13 +178,35 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
     useState<DeviceConnectionStatus>("DISCONNECTED");
   const [esp32LocomotionStatus, setEsp32LocomotionStatus] =
     useState<DeviceConnectionStatus>("DISCONNECTED");
+  const [dataLoggerStatus, setDataLoggerStatus] =
+    useState<DeviceConnectionStatus>("DISCONNECTED");
+
+  // Software Arming State
+  const [armingState, setArmingState] = useState<"DISARMED" | "ARMED" | "FAULT_LATCHED">("DISARMED");
+  const [activeFault, setActiveFault] = useState<string | null>(null);
+
+  // Telemetry metrics
+  const [wheelRpms, setWheelRpms] = useState<RoverWheelMetrics>({});
+  const [wheelEncoders, setWheelEncoders] = useState<RoverWheelEncoders>({});
+  const [wheelStates, setWheelStates] = useState<RoverWheelStates>({});
+  const [roverSpeed, setRoverSpeed] = useState<number>(0.0);
+  const [batteryVoltage, setBatteryVoltage] = useState<number>(24.0);
+  const [dataLoggerReadings, setDataLoggerReadings] = useState<{ temp?: number; humidity?: number; pressure?: number }>({});
+  const [armJoints, setArmJoints] = useState<{
+    baseYaw?: number;
+    shoulderPitch?: number;
+    elbowPitch?: number;
+    wristPitch?: number;
+    wristRoll?: number;
+    gripper?: number;
+  }>({});
+  const [pi5SystemMetrics, setPi5SystemMetrics] = useState<Pi5SystemMetrics | null>(null);
 
   const [lastMessageReceived, setLastMessageReceived] = useState<string | null>(null);
   const [events, setEvents] = useState<LogEvent[]>([]);
 
   const sequenceTracker = useRef<Map<string, number>>(new Map());
   const isConnectingRef = useRef(false);
-  const simLoggedRef = useRef(false);
 
   const addEvent = useCallback(
     (severity: EventSeverity, source: EventSource, description: string) => {
@@ -140,10 +227,34 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
     setEvents([]);
   }, []);
 
+  // Poll system status from /api/v1/system/status
+  const syncSystemStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/system/status`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.software_arming_state) {
+          setArmingState(data.software_arming_state);
+        }
+        setActiveFault(data.active_fault || null);
+      }
+    } catch {
+      // Backend not reached
+    }
+  }, [resolvedConfig.httpBaseUrl]);
+
+  useEffect(() => {
+    syncSystemStatus();
+    const timer = setInterval(syncSystemStatus, 3000);
+    return () => clearInterval(timer);
+  }, [syncSystemStatus]);
+
+  // WebSocket Connection
   useEffect(() => {
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let connectTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
     let stopped = false;
 
     const { wsUrl, validationConfig } = resolvedConfig;
@@ -152,10 +263,13 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
       if (stopped || isConnectingRef.current) return;
       isConnectingRef.current = true;
 
+      setOperatorWsStatus((prev) =>
+        prev === "DISCONNECTED" ? "RECONNECTING" : "CONNECTING"
+      );
       setPi5GatewayStatus((prev) =>
         prev === "DISCONNECTED" ? "RECONNECTING" : "CONNECTING"
       );
-      addEvent("INFO", "BACKEND_WS", `Connecting to Raspberry Pi 5 Gateway at ${wsUrl}`);
+      addEvent("INFO", "BACKEND_WS", `Connecting to Operator WebSocket at ${wsUrl}`);
 
       try {
         socket = new WebSocket(wsUrl);
@@ -165,7 +279,7 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
             addEvent(
               "WARN",
               "BACKEND_WS",
-              `Gateway connection timeout (${CONNECTION_TIMEOUT_MS / 1000}s) to ${wsUrl}`
+              `Operator WS connection timeout (${CONNECTION_TIMEOUT_MS / 1000}s) to ${wsUrl}`
             );
             socket.close();
           }
@@ -176,13 +290,26 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
           isConnectingRef.current = false;
           if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
 
-          setPi5GatewayStatus("CONNECTED");
+          // 1. Submit in-band authentication to /ws/operator within 5s requirement
+          const authPacket = {
+            type: "AUTH",
+            token: resolvedConfig.operatorToken,
+          };
+          socket?.send(JSON.stringify(authPacket));
+
+          // 2. Start keepalive PING heartbeat every 3 seconds
+          if (pingTimer) clearInterval(pingTimer);
+          pingTimer = setInterval(() => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: "PING", timestamp: new Date().toISOString() }));
+            }
+          }, 3000);
+
           addEvent(
             "INFO",
             "BACKEND_WS",
-            `Raspberry Pi 5 Gateway transport established (${wsUrl}).`
+            `Station link to Windows Backend established (${wsUrl}). In-band auth submitted.`
           );
-          // Note: ESP32 states are NOT changed here; ESP32 connectivity must not be inferred from gateway.
         };
 
         socket.onmessage = (event: MessageEvent) => {
@@ -192,8 +319,32 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
             const raw = JSON.parse(event.data);
             const now = Date.now();
 
-            // Validate payload structure (supports simulation and hardware validation)
-            const report = validateSnapshot(
+            // Handle in-band auth responses & heartbeats
+            if (raw.type === "AUTH_SUCCESS") {
+              setOperatorWsStatus("CONNECTED");
+              addEvent(
+                "INFO",
+                "BACKEND_WS",
+                `Operator session authenticated successfully (${raw.message || "Authorized"}).`
+              );
+              return;
+            }
+
+            if (raw.type === "AUTH_ERROR") {
+              setOperatorWsStatus("DISCONNECTED");
+              addEvent(
+                "ERROR",
+                "BACKEND_WS",
+                `Operator session auth rejected: ${raw.message || "Unauthorized"}`
+              );
+              return;
+            }
+
+            if (raw.type === "PONG") {
+              return;
+            }
+
+            validateSnapshot(
               raw,
               sequenceTracker.current,
               validationConfig,
@@ -202,47 +353,145 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
 
             setLastMessageReceived(new Date().toISOString());
 
-            if (report.sourceClassification === "SIMULATOR") {
-              if (!simLoggedRef.current) {
-                simLoggedRef.current = true;
-                addEvent(
-                  "INFO",
-                  "SYSTEM",
-                  "Backend simulation data stream detected (isolated from hardware)."
-                );
+            // Handle Raspberry Pi 5 Gateway Link Status
+            if (raw.gateway_status && typeof raw.gateway_status === "object") {
+              const gw = raw.gateway_status;
+              if (gw.connected) {
+                if (gw.link_state === "STALE" || raw.data_source === "hardware_stale") {
+                  setPi5GatewayStatus("STALE");
+                } else {
+                  setPi5GatewayStatus("CONNECTED");
+                }
+              } else {
+                setPi5GatewayStatus("DISCONNECTED");
               }
-              // Simulation must remain isolated from hardware.
-              // Do NOT mark ESP32 hardware boards as connected on simulated traffic.
-              return;
+
+              if (gw.system_metrics && typeof gw.system_metrics === "object") {
+                const sm = gw.system_metrics;
+                setPi5SystemMetrics({
+                  cpuTemp: sm.cpu_temp_c,
+                  cpuUsage: sm.cpu_usage_percent,
+                  ramTotalMb: sm.ram_total_mb,
+                  ramUsedMb: sm.ram_used_mb,
+                  ramAvailableMb: sm.ram_available_mb,
+                  ramPercent: sm.ram_percent,
+                  diskTotalGb: sm.disk_total_gb,
+                  diskUsedGb: sm.disk_used_gb,
+                  diskFreeGb: sm.disk_free_gb,
+                  diskPercent: sm.disk_percent,
+                  uptimeSeconds: sm.uptime_seconds,
+                  softwareHealth: sm.software_health,
+                  timestamp: sm.timestamp,
+                  telemetryAgeSeconds: gw.telemetry_age_seconds,
+                });
+              }
+            } else if (raw.devices && typeof raw.devices === "object") {
+              if (raw.devices.pi5_gateway !== undefined) {
+                setPi5GatewayStatus(raw.devices.pi5_gateway ? "CONNECTED" : "DISCONNECTED");
+              }
             }
 
-            // Independent evaluation of physical ESP32 boards from hardware reports
+            // Real physical devices evaluation
             if (raw.devices && typeof raw.devices === "object") {
               if (raw.devices.esp32_arm !== undefined) {
-                const armState = raw.devices.esp32_arm ? "CONNECTED" : "DISCONNECTED";
-                setEsp32ArmStatus(armState);
+                setEsp32ArmStatus(raw.devices.esp32_arm ? "CONNECTED" : "DISCONNECTED");
               }
               if (raw.devices.esp32_locomotion !== undefined) {
-                const locoState = raw.devices.esp32_locomotion ? "CONNECTED" : "DISCONNECTED";
-                setEsp32LocomotionStatus(locoState);
+                setEsp32LocomotionStatus(raw.devices.esp32_locomotion ? "CONNECTED" : "DISCONNECTED");
               }
-            } else if (Array.isArray(raw.telemetry)) {
-              // Check for actual hardware samples from respective serial ports
-              const armSample = raw.telemetry.find(
-                (s: { source?: string; validity?: string }) =>
-                  s.source === "esp32_arm" && s.validity === "valid"
-              );
-              if (armSample) {
-                setEsp32ArmStatus("CONNECTED");
+              if (raw.devices.data_logger !== undefined) {
+                setDataLoggerStatus(raw.devices.data_logger ? "CONNECTED" : "DISCONNECTED");
+              }
+            }
+
+            // Parse telemetry samples
+            if (Array.isArray(raw.telemetry)) {
+              const newRpms: RoverWheelMetrics = {};
+              const newEncoders: RoverWheelEncoders = {};
+              const newStates: RoverWheelStates = {};
+              const newLogger: { temp?: number; humidity?: number; pressure?: number } = {};
+              const newArm: Record<string, number> = {};
+
+              for (const s of raw.telemetry) {
+                if (typeof s !== "object" || !s || s.validity !== "valid") continue;
+
+                const name: string = s.name || "";
+
+                // Pi 5 host diagnostics fallback
+                if (name === "pi5_cpu_temperature") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, cpuTemp: Number(s.value) }));
+                } else if (name === "pi5_cpu_usage_percent") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, cpuUsage: Number(s.value) }));
+                } else if (name === "pi5_ram_used_mb") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, ramUsedMb: Number(s.value) }));
+                } else if (name === "pi5_ram_total_mb") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, ramTotalMb: Number(s.value) }));
+                } else if (name === "pi5_uptime_seconds") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, uptimeSeconds: Number(s.value) }));
+                }
+
+                // Wheel string states
+                if (typeof s.value === "string") {
+                  if (name === "wheel_state_fl") newStates.fl = s.value;
+                  else if (name === "wheel_state_fr") newStates.fr = s.value;
+                  else if (name === "wheel_state_ml") newStates.ml = s.value;
+                  else if (name === "wheel_state_mr") newStates.mr = s.value;
+                  else if (name === "wheel_state_rl") newStates.rl = s.value;
+                  else if (name === "wheel_state_rr") newStates.rr = s.value;
+                  continue;
+                }
+
+                const val: number = typeof s.value === "number" ? s.value : parseFloat(s.value);
+                if (isNaN(val)) continue;
+
+                // 6 Wheels RPM
+                if (name === "wheel_rpm_fl") newRpms.fl = val;
+                else if (name === "wheel_rpm_fr") newRpms.fr = val;
+                else if (name === "wheel_rpm_ml") newRpms.ml = val;
+                else if (name === "wheel_rpm_mr") newRpms.mr = val;
+                else if (name === "wheel_rpm_rl") newRpms.rl = val;
+                else if (name === "wheel_rpm_rr") newRpms.rr = val;
+
+                // 6 Wheels Encoders
+                else if (name === "wheel_encoder_fl") newEncoders.fl = val;
+                else if (name === "wheel_encoder_fr") newEncoders.fr = val;
+                else if (name === "wheel_encoder_ml") newEncoders.ml = val;
+                else if (name === "wheel_encoder_mr") newEncoders.mr = val;
+                else if (name === "wheel_encoder_rl") newEncoders.rl = val;
+                else if (name === "wheel_encoder_rr") newEncoders.rr = val;
+
+                // Speed & Battery
+                else if (name === "rover_speed") setRoverSpeed(val);
+                else if (name === "battery_voltage") setBatteryVoltage(val);
+
+                // Data Logger
+                else if (name.includes("temp")) newLogger.temp = val;
+                else if (name.includes("humidity")) newLogger.humidity = val;
+                else if (name.includes("pressure")) newLogger.pressure = val;
+
+                // Arm
+                else if (name === "arm_base_yaw") newArm.baseYaw = val;
+                else if (name === "arm_shoulder_pitch") newArm.shoulderPitch = val;
+                else if (name === "arm_elbow_pitch") newArm.elbowPitch = val;
+                else if (name === "arm_wrist_pitch") newArm.wristPitch = val;
+                else if (name === "arm_wrist_roll") newArm.wristRoll = val;
+                else if (name === "gripper_position") newArm.gripper = val;
               }
 
-              const locoSample = raw.telemetry.find(
-                (s: { source?: string; validity?: string }) =>
-                  (s.source === "esp32_locomotion" || s.source === "esp32_loco") &&
-                  s.validity === "valid"
-              );
-              if (locoSample) {
-                setEsp32LocomotionStatus("CONNECTED");
+              if (Object.keys(newRpms).length > 0) {
+                setWheelRpms((prev) => ({ ...prev, ...newRpms }));
+              }
+              if (Object.keys(newEncoders).length > 0) {
+                setWheelEncoders((prev) => ({ ...prev, ...newEncoders }));
+              }
+              if (Object.keys(newStates).length > 0) {
+                setWheelStates((prev) => ({ ...prev, ...newStates }));
+              }
+              if (Object.keys(newLogger).length > 0) {
+                setDataLoggerReadings((prev) => ({ ...prev, ...newLogger }));
+              }
+              if (Object.keys(newArm).length > 0) {
+                setArmJoints((prev) => ({ ...prev, ...newArm }));
               }
             }
           } catch {
@@ -256,20 +505,37 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
           addEvent("ERROR", "BACKEND_WS", "Gateway WebSocket transport error.");
         };
 
-        socket.onclose = () => {
+        socket.onclose = (event: CloseEvent) => {
           if (stopped) return;
           isConnectingRef.current = false;
           if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
 
+          setOperatorWsStatus("DISCONNECTED");
           setPi5GatewayStatus("DISCONNECTED");
-          // If gateway is down, communication to downstream boards through gateway is also unavailable
           setEsp32ArmStatus("DISCONNECTED");
           setEsp32LocomotionStatus("DISCONNECTED");
+          setDataLoggerStatus("DISCONNECTED");
+          setPi5SystemMetrics(null);
+
+          let closeReason = `code ${event.code}`;
+          if (event.code === 4001) {
+            closeReason = "Auth timeout (packet not received in 5s)";
+          } else if (event.code === 4002) {
+            closeReason = "Invalid auth payload";
+          } else if (event.code === 4003) {
+            closeReason = "Unauthorized (invalid operator token)";
+          } else if (event.reason) {
+            closeReason = event.reason;
+          }
 
           addEvent(
             "WARN",
             "BACKEND_WS",
-            `Gateway link disconnected. Retrying in ${RECONNECT_DELAY_MS / 1000}s...`
+            `Gateway link disconnected (${closeReason}). Retrying in ${RECONNECT_DELAY_MS / 1000}s...`
           );
 
           reconnectTimer = setTimeout(() => {
@@ -283,6 +549,7 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
         setPi5GatewayStatus("DISCONNECTED");
         setEsp32ArmStatus("DISCONNECTED");
         setEsp32LocomotionStatus("DISCONNECTED");
+        setDataLoggerStatus("DISCONNECTED");
         addEvent("ERROR", "BACKEND_WS", `Connection creation failed: ${String(err)}`);
 
         reconnectTimer = setTimeout(() => {
@@ -297,14 +564,31 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
 
     return () => {
       stopped = true;
+      isConnectingRef.current = false;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
       if (socket) {
         socket.onopen = null;
         socket.onmessage = null;
         socket.onerror = null;
         socket.onclose = null;
-        socket.close();
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.close(1000, "Component unmounted");
+        } else if (socket.readyState === WebSocket.CONNECTING) {
+          // Avoid closing in-flight handshake to eliminate browser 'closed before connection established' warning
+          const pending = socket;
+          pending.onopen = () => {
+            try {
+              pending.close(1000, "Component unmounted during handshake");
+            } catch {
+              // Ignore
+            }
+          };
+        }
       }
     };
   }, [resolvedConfig, addEvent]);
@@ -315,7 +599,7 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
     if (esp32ArmStatus === "CONNECTED" && esp32LocomotionStatus === "CONNECTED") {
       overallStatus = "CONNECTED";
     } else {
-      overallStatus = "DEGRADED"; // Gateway is reachable, but downstream controllers not yet online
+      overallStatus = "DEGRADED";
     }
   } else if (pi5GatewayStatus === "CONNECTING" || pi5GatewayStatus === "RECONNECTING") {
     overallStatus = "UNKNOWN";
@@ -323,20 +607,171 @@ export function useConnectionAndLogService(customConfig?: Partial<NetworkConfig>
     overallStatus = "DISCONNECTED";
   }
 
+  // Safety Arm / Disarm Actions
+  const armRover = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/arm`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+          "Content-Type": "application/json",
+        },
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setArmingState("ARMED");
+        addEvent("INFO", "SAFETY", "Rover software armed: transmission enabled.");
+        return true;
+      } else {
+        addEvent("WARN", "SAFETY", `Arm failed: ${data.detail || data.message}`);
+        return false;
+      }
+    } catch (e) {
+      addEvent("ERROR", "SAFETY", `Failed to call arm endpoint: ${e}`);
+      return false;
+    }
+  }, [resolvedConfig, addEvent]);
+
+  const disarmRover = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/disarm`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+          "Content-Type": "application/json",
+        },
+      });
+      if (res.ok) {
+        setArmingState("DISARMED");
+        addEvent("INFO", "SAFETY", "Rover software disarmed: transmission inhibited.");
+        return true;
+      }
+      return false;
+    } catch (e) {
+      addEvent("ERROR", "SAFETY", `Failed to call disarm endpoint: ${e}`);
+      return false;
+    }
+  }, [resolvedConfig, addEvent]);
+
+  const clearFault = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/clear-fault`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+          "Content-Type": "application/json",
+        },
+      });
+      if (res.ok) {
+        setArmingState("DISARMED");
+        setActiveFault(null);
+        addEvent("INFO", "SAFETY", "Fault cleared. System in DISARMED state.");
+        return true;
+      }
+      return false;
+    } catch (e) {
+      addEvent("ERROR", "SAFETY", `Failed to clear fault: ${e}`);
+      return false;
+    }
+  }, [resolvedConfig, addEvent]);
+
+  // Command submission actions
+  const sendDriveCommand = useCallback(
+    async (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP", throttle = 0.8): Promise<boolean> => {
+      try {
+        const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/commands/drive`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            target: "drive",
+            command_type: "HIGH_LEVEL_DRIVE",
+            params: {
+              intent,
+              linear_throttle: intent === "FORWARD" ? throttle : intent === "REVERSE" ? -throttle : 0.0,
+              angular_throttle: intent === "LEFT" ? -throttle : intent === "RIGHT" ? throttle : 0.0,
+            },
+          }),
+        });
+        if (res.ok) {
+          addEvent("INFO", "DRIVE_INPUT", `Drive intent '${intent}' sent.`);
+          return true;
+        } else {
+          const err = await res.json();
+          addEvent("WARN", "DRIVE_INPUT", `Drive intent rejected: ${err.detail || err.message}`);
+          return false;
+        }
+      } catch (e) {
+        addEvent("ERROR", "DRIVE_INPUT", `Failed to send drive intent: ${e}`);
+        return false;
+      }
+    },
+    [resolvedConfig, addEvent]
+  );
+
+  const sendArmCommand = useCallback(
+    async (targets: Array<{ actuator_id: string; target_value: number; unit?: string }>): Promise<boolean> => {
+      try {
+        const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/commands/arm`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            target: "arm",
+            command_type: "ARM_ACTUATE",
+            targets,
+          }),
+        });
+        if (res.ok) {
+          addEvent("INFO", "ARM_INPUT", `Arm targets sent: ${targets.map(t => `${t.actuator_id}=${t.target_value}`).join(", ")}`);
+          return true;
+        } else {
+          const err = await res.json();
+          addEvent("WARN", "ARM_INPUT", `Arm command rejected: ${err.detail || err.message}`);
+          return false;
+        }
+      } catch (e) {
+        addEvent("ERROR", "ARM_INPUT", `Failed to send arm command: ${e}`);
+        return false;
+      }
+    },
+    [resolvedConfig, addEvent]
+  );
+
   return {
     pi5GatewayStatus,
     esp32ArmStatus,
     esp32LocomotionStatus,
+    dataLoggerStatus,
     overallStatus,
+    pi5SystemMetrics,
+    armingState,
+    activeFault,
+    wheelRpms,
+    wheelEncoders,
+    wheelStates,
+    roverSpeed,
+    batteryVoltage,
+    dataLoggerReadings,
+    armJoints,
+    armRover,
+    disarmRover,
+    clearFault,
+    sendDriveCommand,
+    sendArmCommand,
     events,
     addEvent,
     clearEvents,
     config: resolvedConfig,
-    transportState: pi5GatewayStatus,
+    operatorWsStatus,
+    transportState: operatorWsStatus,
     backendStatus: overallStatus,
     lastMessageReceived,
   };
 }
 
-// Backwards-compatible export
 export const useRoverTelemetry = useConnectionAndLogService;
