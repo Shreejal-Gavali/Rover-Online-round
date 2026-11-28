@@ -67,6 +67,7 @@ class ESP32HeartbeatTracker:
     """
     def __init__(self, allowed_ip: str = ESP32_EXPECTED_IP):
         self.allowed_ip = allowed_ip
+        self.last_sender_ip: str = allowed_ip
         self.last_heartbeat_time: float = 0.0
         self.last_sequence: int = -1
         self.last_uptime_ms: int = 0
@@ -77,8 +78,13 @@ class ESP32HeartbeatTracker:
         return (time.monotonic() - self.last_heartbeat_time) < timeout_sec
 
     def validate_and_parse(self, data: bytes, sender_ip: str) -> dict | None:
-        # 1. Validate actual sender IP (matches ESP32 IP, hotspot subnet, or loopback for testing)
-        if not (sender_ip == self.allowed_ip or sender_ip == "127.0.0.1" or sender_ip.startswith("10.42.0.")):
+        # 1. Validate actual sender IP (matches configured ESP32 IP, hotspot subnet, or loopback for testing)
+        is_valid_sender = (
+            sender_ip == self.allowed_ip
+            or sender_ip == "127.0.0.1"
+            or (self.allowed_ip.startswith("10.42.0.") and sender_ip.startswith("10.42.0."))
+        )
+        if not is_valid_sender:
             logger.warning(f"Rejected UDP heartbeat from unauthorized sender IP: {sender_ip}")
             return None
 
@@ -103,17 +109,21 @@ class ESP32HeartbeatTracker:
             logger.warning(f"Rejected UDP heartbeat with invalid status: '{status}'")
             return None
 
-        # 4. Validate sequence number (monotonic increase, detect duplicates)
+        # 4. Validate sequence number (monotonic increase, detect duplicates, recognize reboot)
         seq = payload.get("seq")
         if not isinstance(seq, int) or seq < 0:
             logger.warning(f"Rejected UDP heartbeat with invalid sequence number: {seq}")
             return None
 
-        if seq <= self.last_sequence:
-            logger.warning(f"Rejected duplicate/out-of-order UDP heartbeat seq={seq} (last_seq={self.last_sequence})")
+        timed_out = (self.last_heartbeat_time <= 0.0) or ((time.monotonic() - self.last_heartbeat_time) > 3.0)
+        if timed_out or (self.last_sequence >= 0 and seq < self.last_sequence):
+            logger.info(f"[ESP32 UDP] Session established / reboot recognized (seq={seq}, last_seq={self.last_sequence})")
+        elif seq == self.last_sequence:
+            logger.warning(f"Rejected duplicate UDP heartbeat seq={seq} (last_seq={self.last_sequence})")
             return None
 
         self.last_sequence = seq
+        self.last_sender_ip = sender_ip
         self.last_heartbeat_time = time.monotonic()
         self.last_uptime_ms = int(payload.get("uptime_ms", 0))
 
@@ -136,6 +146,8 @@ class ESP32UDPProtocol(asyncio.DatagramProtocol):
         self.queue = queue
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]):
+        raw_str = data.decode("utf-8", errors="replace").strip()[:100]
+        logger.info(f"[UDP INBOUND] Received {len(data)} bytes from {addr[0]}:{addr[1]} -> {raw_str}")
         hb = self.tracker.validate_and_parse(data, addr[0])
         if hb and not self.queue.full():
             try:
@@ -413,6 +425,114 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
 
 
 # ==============================================================================
+# INCOMING COMMAND DISPATCHER (Windows Backend -> Pi -> ESP32 Locomotion UDP)
+# ==============================================================================
+
+async def handle_backend_message(
+    incoming: dict,
+    ws,
+    transport,
+    tracker: ESP32HeartbeatTracker | None = None,
+    esp32_ip: str = ESP32_EXPECTED_IP,
+    esp32_port: int = ESP32_UDP_PORT,
+):
+    msg_type = incoming.get("message_type") or incoming.get("type")
+    if msg_type == "PING":
+        pong_pkt = {"type": "PONG", "timestamp": incoming.get("timestamp")}
+        await ws.send(json.dumps(pong_pkt))
+        logger.info("Responded to server PING with PONG")
+
+    elif msg_type == "rover_command":
+        target = incoming.get("target", "unspecified")
+        cmd_id = incoming.get("cmd_id", "unknown")
+        cmd_type = incoming.get("command_type", "")
+        params = incoming.get("params", {})
+
+        if target in ("drive", "locomotion"):
+            intent = params.get("intent", "STOP").upper()
+            if intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT", "STOP"):
+                if "W" in intent: intent = "FORWARD"
+                elif "S" in intent: intent = "REVERSE"
+                elif "A" in intent: intent = "LEFT"
+                elif "D" in intent: intent = "RIGHT"
+                else: intent = "STOP"
+
+            target_ip = tracker.last_sender_ip if (tracker and tracker.last_sender_ip) else esp32_ip
+            payload_bytes = intent.encode("utf-8")
+            if transport is not None and not transport.is_closing():
+                transport.sendto(payload_bytes, (target_ip, esp32_port))
+                logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{intent}' to {target_ip}:{esp32_port}")
+            else:
+                logger.warning(f"UDP transport not ready to forward drive command: {intent}")
+
+            ack = {
+                "message_type": "command_ack",
+                "cmd_id": cmd_id,
+                "source": "pi5_gateway",
+                "state": "EXECUTED",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            await ws.send(json.dumps(ack))
+        else:
+            # Non-drive hardware (arm, sensors) remains inhibited
+            logger.warning(f"[SAFETY INTERLOCK] Backend attempted command dispatch ({cmd_type} -> {target}). Actuator not attached.")
+            rej_ack = {
+                "message_type": "command_ack",
+                "cmd_id": cmd_id,
+                "source": "pi5_gateway",
+                "state": "REJECTED",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "error_code": f"Pi5 Safety Guard: Actuator '{target}' execution inhibited (Hardware not attached)",
+            }
+            await ws.send(json.dumps(rej_ack))
+
+
+async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue):
+    sequence = 0
+
+    async def rx_loop():
+        try:
+            async for raw_msg in ws:
+                try:
+                    incoming = json.loads(raw_msg)
+                    if isinstance(incoming, dict):
+                        await handle_backend_message(incoming, ws, transport, tracker)
+                except Exception as err:
+                    logger.error(f"Error handling backend message: {err}")
+        except (websockets.ConnectionClosed, asyncio.CancelledError):
+            pass
+
+    async def tx_loop():
+        nonlocal sequence
+        try:
+            while True:
+                # Flush queued ESP32 heartbeats immediately over authenticated WebSocket
+                while not hb_queue.empty():
+                    hb_packet = hb_queue.get_nowait()
+                    await ws.send(json.dumps(hb_packet))
+                    logger.info(f"[FORWARD] Dispatched genuine ESP32 heartbeat to backend (seq={hb_packet['sequence']})")
+
+                sequence += 1
+                packet = build_pi5_telemetry_envelope(sequence, tracker=tracker)
+                await ws.send(json.dumps(packet))
+                logger.info(
+                    f"[TX seq={sequence}] CPU: {packet['system_metrics']['cpu_temp_c']}°C | "
+                    f"ESP32 Locomotion: {'CONNECTED' if packet['devices']['esp32_locomotion'] else 'OFFLINE'} | "
+                    f"RAM: {packet['system_metrics']['ram_used_mb']}/{packet['system_metrics']['ram_total_mb']} MB | "
+                    f"Disk: {packet['system_metrics']['disk_used_gb']}/{packet['system_metrics']['disk_total_gb']} GB"
+                )
+                await asyncio.sleep(TELEMETRY_INTERVAL_SEC)
+        except (websockets.ConnectionClosed, asyncio.CancelledError):
+            pass
+
+    rx_task = asyncio.create_task(rx_loop())
+    tx_task = asyncio.create_task(tx_loop())
+    done, pending = await asyncio.wait([rx_task, tx_task], return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+
+
+# ==============================================================================
 # MAIN ASYNC GATEWAY RUNNER
 # ==============================================================================
 
@@ -426,7 +546,6 @@ async def run_gateway():
     logger.info("=" * 65)
 
     headers = {"X-Rover-Token": ROVER_TOKEN}
-    sequence = 0
     backoff = 1.0
 
     tracker = ESP32HeartbeatTracker()
@@ -446,8 +565,6 @@ async def run_gateway():
     while True:
         try:
             logger.info(f"Connecting to Windows Backend at {ws_url}...")
-            # Try websockets with additional_headers (websockets >= 13.0) or extra_headers (< 13.0)
-            connect_kwargs: Dict[str, Any] = {}
             use_extra_headers = False
 
             try:
@@ -464,57 +581,8 @@ async def run_gateway():
                     except Exception as e:
                         logger.warning(f"Did not receive initial handshake greeting: {e}")
 
-                    # 2. Main Telemetry & Heartbeat Loop
-                    while True:
-                        # Flush any queued ESP32 heartbeats immediately over the authenticated WebSocket
-                        while not hb_queue.empty():
-                            hb_packet = hb_queue.get_nowait()
-                            await ws.send(json.dumps(hb_packet))
-                            logger.info(f"[FORWARD] Dispatched genuine ESP32 heartbeat to backend (seq={hb_packet['sequence']})")
-
-                        sequence += 1
-                        packet = build_pi5_telemetry_envelope(sequence, tracker=tracker)
-                        await ws.send(json.dumps(packet))
-                        logger.info(
-                            f"[TX seq={sequence}] CPU: {packet['system_metrics']['cpu_temp_c']}°C | "
-                            f"ESP32 Locomotion: {'CONNECTED' if packet['devices']['esp32_locomotion'] else 'OFFLINE'} | "
-                            f"RAM: {packet['system_metrics']['ram_used_mb']}/{packet['system_metrics']['ram_total_mb']} MB | "
-                            f"Disk: {packet['system_metrics']['disk_used_gb']}/{packet['system_metrics']['disk_total_gb']} GB"
-                        )
-
-                        # Check for incoming server messages / PINGs non-blockingly
-                        try:
-                            incoming_raw = await asyncio.wait_for(ws.recv(), timeout=0.1)
-                            incoming = json.loads(incoming_raw)
-                            msg_type = incoming.get("message_type") or incoming.get("type")
-
-                            if msg_type == "PING":
-                                pong_pkt = {"type": "PONG", "timestamp": incoming.get("timestamp")}
-                                await ws.send(json.dumps(pong_pkt))
-                                logger.info("Responded to server PING with PONG")
-
-                            elif msg_type == "rover_command":
-                                # SAFETY INTERLOCK: Actuator execution strictly prohibited
-                                target = incoming.get("target", "unspecified")
-                                cmd = incoming.get("command_type", "")
-                                logger.warning(
-                                    f"[SAFETY INTERLOCK] Backend attempted command dispatch ({cmd} -> {target}). "
-                                    f"Actuator execution is inhibited. Returning REJECTED ack."
-                                )
-                                rej_ack = {
-                                    "message_type": "command_ack",
-                                    "cmd_id": incoming.get("cmd_id", "unknown"),
-                                    "source": "pi5_gateway",
-                                    "state": "REJECTED",
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                                    "error_code": "Pi5 Safety Guard: Actuator execution inhibited (No hardware attached)",
-                                }
-                                await ws.send(json.dumps(rej_ack))
-
-                        except asyncio.TimeoutError:
-                            pass
-
-                        await asyncio.sleep(TELEMETRY_INTERVAL_SEC)
+                    # 2. Run full-duplex session (RX commands + TX telemetry in parallel)
+                    await _gateway_session(ws, transport, tracker, hb_queue)
 
             except TypeError:
                 use_extra_headers = True
@@ -524,26 +592,7 @@ async def run_gateway():
                 async with websockets.connect(ws_url, extra_headers=headers) as ws:
                     logger.info(">>> SUCCESS: Connected to Windows Backend (extra_headers)!")
                     backoff = 1.0
-                    while True:
-                        while not hb_queue.empty():
-                            hb_packet = hb_queue.get_nowait()
-                            await ws.send(json.dumps(hb_packet))
-                            logger.info(f"[FORWARD] Dispatched genuine ESP32 heartbeat to backend (seq={hb_packet['sequence']})")
-
-                        sequence += 1
-                        packet = build_pi5_telemetry_envelope(sequence, tracker=tracker)
-                        await ws.send(json.dumps(packet))
-                        logger.info(f"[TX seq={sequence}] CPU Temp: {packet['system_metrics']['cpu_temp_c']}°C | ESP32: {'CONNECTED' if packet['devices']['esp32_locomotion'] else 'OFFLINE'}")
-
-                        try:
-                            incoming_raw = await asyncio.wait_for(ws.recv(), timeout=0.1)
-                            incoming = json.loads(incoming_raw)
-                            if (incoming.get("type") or incoming.get("message_type")) == "PING":
-                                await ws.send(json.dumps({"type": "PONG", "timestamp": incoming.get("timestamp")}))
-                        except asyncio.TimeoutError:
-                            pass
-
-                        await asyncio.sleep(TELEMETRY_INTERVAL_SEC)
+                    await _gateway_session(ws, transport, tracker, hb_queue)
 
         except (websockets.ConnectionClosed, ConnectionRefusedError, OSError) as e:
             logger.warning(f"Connection unreachable or terminated ({e}). Reconnecting in {backoff:.1f}s...")

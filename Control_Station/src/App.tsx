@@ -41,9 +41,7 @@ function App() {
   const { activeKeys } = useKeyboardDrive({
     isTabActive: true,
     isArmed,
-    onDriveIntent: (intent) => {
-      sendDriveCommand(intent);
-    },
+    onDriveIntent: sendDriveCommand,
     onLogEvent: addEvent,
   });
 
@@ -110,9 +108,9 @@ function App() {
               />
             </div>
             <span className="connectivity-card-detail">
-              {dataLoggerStatus === "CONNECTED" && dataLoggerReadings.temp !== undefined
-                ? `${dataLoggerReadings.temp.toFixed(1)}°C • ${dataLoggerReadings.humidity?.toFixed(0) || "--"}% RH`
-                : "Environmental Telemetry &bull; Hardware Not Attached"}
+              {dataLoggerStatus === "CONNECTED" && typeof dataLoggerReadings.temp === "number" && !isNaN(dataLoggerReadings.temp)
+                ? `${dataLoggerReadings.temp.toFixed(1)}°C • ${typeof dataLoggerReadings.humidity === "number" && !isNaN(dataLoggerReadings.humidity) ? dataLoggerReadings.humidity.toFixed(0) : "--"}% RH`
+                : "Environmental Telemetry • Hardware Not Attached"}
             </span>
           </div>
         </div>

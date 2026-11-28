@@ -7,9 +7,22 @@ interface PiMonitoringPanelProps {
   metrics?: Pi5SystemMetrics | null;
 }
 
-function formatUptime(seconds?: number): string {
-  if (seconds === undefined || seconds === null || isNaN(seconds)) return "--";
-  const sec = Math.floor(seconds);
+function safeNumber(val: unknown): number | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "number") {
+    return isNaN(val) ? null : val;
+  }
+  if (typeof val === "string") {
+    const num = parseFloat(val);
+    return isNaN(num) ? null : num;
+  }
+  return null;
+}
+
+function formatUptime(seconds?: unknown): string {
+  const secNum = safeNumber(seconds);
+  if (secNum === null || secNum < 0) return "--";
+  const sec = Math.floor(secNum);
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -27,13 +40,22 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
   const isConnected = gatewayStatus === "CONNECTED";
   const isStale = gatewayStatus === "STALE";
 
-  const cpuTemp = metrics?.cpuTemp;
+  const cpuTempVal = safeNumber(metrics?.cpuTemp);
+  const cpuUsageVal = safeNumber(metrics?.cpuUsage);
+  const ramUsedVal = safeNumber(metrics?.ramUsedMb);
+  const ramTotalVal = safeNumber(metrics?.ramTotalMb);
+  const ramPercentVal = safeNumber(metrics?.ramPercent);
+  const diskUsedVal = safeNumber(metrics?.diskUsedGb);
+  const diskTotalVal = safeNumber(metrics?.diskTotalGb);
+  const diskFreeVal = safeNumber(metrics?.diskFreeGb);
+  const ageSecVal = safeNumber(metrics?.telemetryAgeSeconds);
+
   const tempColor =
-    cpuTemp === undefined
+    cpuTempVal === null
       ? "var(--text-muted)"
-      : cpuTemp > 75
+      : cpuTempVal > 75
       ? "#f85149"
-      : cpuTemp > 60
+      : cpuTempVal > 60
       ? "#e3b341"
       : "#3fb950";
 
@@ -132,10 +154,10 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
             CPU TEMPERATURE
           </div>
           <div style={{ fontSize: "20px", fontWeight: 800, color: tempColor, marginTop: "2px" }}>
-            {isConnected && cpuTemp !== undefined ? `${cpuTemp.toFixed(1)} °C` : "--"}
+            {isConnected && cpuTempVal !== null ? `${cpuTempVal.toFixed(1)} °C` : "--"}
           </div>
           <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            {isConnected ? (cpuTemp && cpuTemp > 75 ? "Warning: Hot" : "Thermal Zone 0 Nominal") : "Pi Offline"}
+            {isConnected ? (cpuTempVal !== null && cpuTempVal > 75 ? "Warning: Hot" : "Thermal Zone 0 Nominal") : "Pi Offline"}
           </div>
         </div>
 
@@ -152,7 +174,7 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
             CPU UTILIZATION
           </div>
           <div style={{ fontSize: "20px", fontWeight: 800, color: "#58a6ff", marginTop: "2px" }}>
-            {isConnected && metrics?.cpuUsage !== undefined ? `${metrics.cpuUsage.toFixed(1)} %` : "--"}
+            {isConnected && cpuUsageVal !== null ? `${cpuUsageVal.toFixed(1)} %` : "--"}
           </div>
           <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
             /proc/stat Delta Sampling
@@ -172,12 +194,12 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
             MEMORY (RAM)
           </div>
           <div style={{ fontSize: "16px", fontWeight: 800, color: "#e6edf3", marginTop: "4px" }}>
-            {isConnected && metrics?.ramUsedMb !== undefined && metrics?.ramTotalMb !== undefined
-              ? `${Math.round(metrics.ramUsedMb)} / ${Math.round(metrics.ramTotalMb)} MB`
+            {isConnected && ramUsedVal !== null && ramTotalVal !== null
+              ? `${Math.round(ramUsedVal)} / ${Math.round(ramTotalVal)} MB`
               : "--"}
           </div>
           <div style={{ fontSize: "9px", color: "#58a6ff", marginTop: "2px" }}>
-            {isConnected && metrics?.ramPercent !== undefined ? `${metrics.ramPercent}% Used` : "--"}
+            {isConnected && ramPercentVal !== null ? `${Math.round(ramPercentVal)}% Used` : "--"}
           </div>
         </div>
 
@@ -194,12 +216,12 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
             DISK STORAGE (/)
           </div>
           <div style={{ fontSize: "16px", fontWeight: 800, color: "#e6edf3", marginTop: "4px" }}>
-            {isConnected && metrics?.diskUsedGb !== undefined && metrics?.diskTotalGb !== undefined
-              ? `${metrics.diskUsedGb.toFixed(1)} / ${metrics.diskTotalGb.toFixed(1)} GB`
+            {isConnected && diskUsedVal !== null && diskTotalVal !== null
+              ? `${diskUsedVal.toFixed(1)} / ${diskTotalVal.toFixed(1)} GB`
               : "--"}
           </div>
           <div style={{ fontSize: "9px", color: "#58a6ff", marginTop: "2px" }}>
-            {isConnected && metrics?.diskFreeGb !== undefined ? `${metrics.diskFreeGb.toFixed(1)} GB Free` : "--"}
+            {isConnected && diskFreeVal !== null ? `${diskFreeVal.toFixed(1)} GB Free` : "--"}
           </div>
         </div>
 
@@ -239,8 +261,8 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
             {isConnected ? "HEALTHY" : isStale ? "STALE" : "OFFLINE"}
           </div>
           <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            {isConnected && metrics?.telemetryAgeSeconds !== undefined
-              ? `Age: ${metrics.telemetryAgeSeconds.toFixed(1)}s`
+            {isConnected && ageSecVal !== null
+              ? `Age: ${ageSecVal.toFixed(1)}s`
               : isConnected
               ? "Live Heartbeat"
               : "Awaiting Client"}

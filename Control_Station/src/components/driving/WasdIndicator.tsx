@@ -15,6 +15,8 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   const holdTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isArmedRef = useRef(isArmed);
   isArmedRef.current = isArmed;
+  const onSendDriveIntentRef = useRef(onSendDriveIntent);
+  onSendDriveIntentRef.current = onSendDriveIntent;
 
   const keyToIntent: Record<string, "FORWARD" | "REVERSE" | "LEFT" | "RIGHT"> = {
     w: "FORWARD",
@@ -28,29 +30,29 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
       clearInterval(holdTimerRef.current);
       holdTimerRef.current = null;
     }
-    if (isArmedRef.current && onSendDriveIntent) {
-      onSendDriveIntent("STOP");
+    if (isArmedRef.current && onSendDriveIntentRef.current) {
+      onSendDriveIntentRef.current("STOP");
     }
     setHeldKey(null);
-  }, [onSendDriveIntent]);
+  }, []);
 
   const startDriving = useCallback(
     (key: "w" | "a" | "s" | "d") => {
-      if (!isArmedRef.current || !onSendDriveIntent) return;
+      if (!isArmedRef.current || !onSendDriveIntentRef.current) return;
       setHeldKey(key);
 
       const intent = keyToIntent[key];
-      onSendDriveIntent(intent);
+      onSendDriveIntentRef.current(intent);
 
       // Continuous keep-alive heartbeat while held (every 150ms)
       if (holdTimerRef.current) clearInterval(holdTimerRef.current);
       holdTimerRef.current = setInterval(() => {
-        if (isArmedRef.current && onSendDriveIntent) {
-          onSendDriveIntent(intent);
+        if (isArmedRef.current && onSendDriveIntentRef.current) {
+          onSendDriveIntentRef.current(intent);
         }
       }, 150);
     },
-    [onSendDriveIntent]
+    []
   );
 
   const handlePointerDown = (key: "w" | "a" | "s" | "d", e: React.PointerEvent<HTMLDivElement>) => {

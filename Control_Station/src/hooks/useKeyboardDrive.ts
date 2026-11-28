@@ -30,6 +30,12 @@ export function useKeyboardDrive({
   const isArmedRef = useRef(isArmed);
   isArmedRef.current = isArmed;
 
+  const onDriveIntentRef = useRef(onDriveIntent);
+  onDriveIntentRef.current = onDriveIntent;
+
+  const onLogEventRef = useRef(onLogEvent);
+  onLogEventRef.current = onLogEvent;
+
   const resolveIntent = (keys: DriveKey[]): "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP" => {
     if (keys.includes("w")) return "FORWARD";
     if (keys.includes("s")) return "REVERSE";
@@ -41,14 +47,14 @@ export function useKeyboardDrive({
   const clearAllKeys = useCallback(() => {
     setActiveKeys((prev) => {
       if (prev.length > 0) {
-        if (isArmedRef.current && onDriveIntent) {
-          onDriveIntent("STOP");
+        if (isArmedRef.current && onDriveIntentRef.current) {
+          onDriveIntentRef.current("STOP");
         }
         return [];
       }
       return prev;
     });
-  }, [onDriveIntent]);
+  }, []);
 
   useEffect(() => {
     if (!isTabActive) {
@@ -69,11 +75,11 @@ export function useKeyboardDrive({
           const updated = [...prev, key as DriveKey];
           const intent = resolveIntent(updated);
 
-          if (isArmedRef.current && onDriveIntent) {
-            onDriveIntent(intent);
-            onLogEvent?.("INFO", "DRIVE_INPUT", `Drive intent: ${intent} [${updated.join(",").toUpperCase()}] (ARMED • TRANSMITTED)`);
+          if (isArmedRef.current && onDriveIntentRef.current) {
+            onDriveIntentRef.current(intent);
+            onLogEventRef.current?.("INFO", "DRIVE_INPUT", `Drive intent: ${intent} [${updated.join(",").toUpperCase()}] (ARMED • TRANSMITTED)`);
           } else {
-            onLogEvent?.("INFO", "DRIVE_INPUT", `Drive input: '${key.toUpperCase()}' (TRANSMISSION INHIBITED - DISARMED)`);
+            onLogEventRef.current?.("INFO", "DRIVE_INPUT", `Drive input: '${key.toUpperCase()}' (TRANSMISSION INHIBITED - DISARMED)`);
           }
           return updated;
         });
@@ -89,8 +95,8 @@ export function useKeyboardDrive({
         setActiveKeys((prev) => {
           const updated = prev.filter((k) => k !== key);
           const intent = resolveIntent(updated);
-          if (isArmedRef.current && onDriveIntent) {
-            onDriveIntent(intent);
+          if (isArmedRef.current && onDriveIntentRef.current) {
+            onDriveIntentRef.current(intent);
           }
           return updated;
         });
@@ -99,7 +105,7 @@ export function useKeyboardDrive({
 
     const handleBlur = () => {
       clearAllKeys();
-      onLogEvent?.("INFO", "DRIVE_INPUT", "Window blur detected: cleared all active drive keys.");
+      onLogEventRef.current?.("INFO", "DRIVE_INPUT", "Window blur detected: cleared all active drive keys.");
     };
 
     window.addEventListener("keydown", handleKeyDown);
@@ -112,22 +118,22 @@ export function useKeyboardDrive({
       window.removeEventListener("blur", handleBlur);
       clearAllKeys();
     };
-  }, [isTabActive, clearAllKeys, onDriveIntent, onLogEvent]);
+  }, [isTabActive, clearAllKeys]);
 
-  // Continuous keep-alive transmission while keys remain held down
+  // Continuous push-and-hold keep-alive transmission while keys remain held down (every 150ms)
   useEffect(() => {
-    if (!isArmed || activeKeys.length === 0 || !onDriveIntent) return;
+    if (!isArmed || activeKeys.length === 0) return;
     const intent = resolveIntent(activeKeys);
     if (intent === "STOP") return;
 
     const interval = setInterval(() => {
-      if (isArmedRef.current && onDriveIntent) {
-        onDriveIntent(intent);
+      if (isArmedRef.current && onDriveIntentRef.current) {
+        onDriveIntentRef.current(intent);
       }
-    }, 200);
+    }, 150);
 
     return () => clearInterval(interval);
-  }, [isArmed, activeKeys, onDriveIntent]);
+  }, [isArmed, activeKeys]);
 
   return {
     activeKeys,

@@ -4,8 +4,8 @@
 # Actuator transmission is strictly blocked by default-deny safety interlocks.
 
 system:
-  mode: "HARDWARE"                      # Active mode: HARDWARE (Simulation completely removed from active runtime)
-  hardware_drive_authorized: false      # Software safety gate: Actuator drive disabled pending physical verification
+  mode: "HARDWARE"                      # Active mode: HARDWARE
+  hardware_drive_authorized: true       # Authorized for 2-motor hardware locomotion testing (W, A, S, D)
 
 network:
   backend_host: "0.0.0.0"               # Listen on all interfaces (Windows IP: 10.17.37.111)
@@ -14,9 +14,9 @@ network:
   rover_auth_token: "dev-rover-gateway-secret-2026"
 
 watchdogs:
-  operator_heartbeat_timeout_ms: 1000   # Operator command timeout
-  pi_network_timeout_ms: 3000           # Pi 5 gateway Wi-Fi timeout
-  telemetry_staleness_threshold_ms: 3000 # Staleness threshold for hardware telemetry
+  operator_heartbeat_timeout_ms: 5000   # Operator command timeout (5s tolerance)
+  pi_network_timeout_ms: 5000           # Pi 5 gateway Wi-Fi timeout (5s tolerance)
+  telemetry_staleness_threshold_ms: 5000 # Staleness threshold for hardware telemetry
 
 drive_controller:
   interface_type: "UNCONFIGURED"        # ESP32 #1: Not yet physically attached

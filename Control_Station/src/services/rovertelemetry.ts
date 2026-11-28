@@ -207,6 +207,7 @@ export function useConnectionAndLogService(
 
   const sequenceTracker = useRef<Map<string, number>>(new Map());
   const isConnectingRef = useRef(false);
+  const activeSocketRef = useRef<WebSocket | null>(null);
 
   const addEvent = useCallback(
     (severity: EventSeverity, source: EventSource, description: string) => {
@@ -273,6 +274,7 @@ export function useConnectionAndLogService(
 
       try {
         socket = new WebSocket(wsUrl);
+        activeSocketRef.current = socket;
 
         connectTimeoutTimer = setTimeout(() => {
           if (socket && socket.readyState !== WebSocket.OPEN) {
@@ -297,13 +299,14 @@ export function useConnectionAndLogService(
           };
           socket?.send(JSON.stringify(authPacket));
 
-          // 2. Start keepalive PING heartbeat every 3 seconds
+          // 2. Start keepalive PING heartbeat every 500ms (to prevent operator watchdog timeout)
           if (pingTimer) clearInterval(pingTimer);
+          socket?.send(JSON.stringify({ type: "PING", timestamp: new Date().toISOString() }));
           pingTimer = setInterval(() => {
             if (socket && socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({ type: "PING", timestamp: new Date().toISOString() }));
             }
-          }, 3000);
+          }, 500);
 
           addEvent(
             "INFO",
@@ -366,8 +369,8 @@ export function useConnectionAndLogService(
                 setPi5GatewayStatus("DISCONNECTED");
               }
 
-              if (gw.system_metrics && typeof gw.system_metrics === "object") {
-                const sm = gw.system_metrics;
+              const sm = gw.system_metrics || raw.system_metrics;
+              if (sm && typeof sm === "object") {
                 setPi5SystemMetrics({
                   cpuTemp: sm.cpu_temp_c,
                   cpuUsage: sm.cpu_usage_percent,
@@ -380,7 +383,7 @@ export function useConnectionAndLogService(
                   diskFreeGb: sm.disk_free_gb,
                   diskPercent: sm.disk_percent,
                   uptimeSeconds: sm.uptime_seconds,
-                  softwareHealth: sm.software_health,
+                  softwareHealth: sm.software_health || "OK",
                   timestamp: sm.timestamp,
                   telemetryAgeSeconds: gw.telemetry_age_seconds,
                 });
@@ -388,6 +391,24 @@ export function useConnectionAndLogService(
             } else if (raw.devices && typeof raw.devices === "object") {
               if (raw.devices.pi5_gateway !== undefined) {
                 setPi5GatewayStatus(raw.devices.pi5_gateway ? "CONNECTED" : "DISCONNECTED");
+              }
+              if (raw.system_metrics && typeof raw.system_metrics === "object") {
+                const sm = raw.system_metrics;
+                setPi5SystemMetrics({
+                  cpuTemp: sm.cpu_temp_c,
+                  cpuUsage: sm.cpu_usage_percent,
+                  ramTotalMb: sm.ram_total_mb,
+                  ramUsedMb: sm.ram_used_mb,
+                  ramAvailableMb: sm.ram_available_mb,
+                  ramPercent: sm.ram_percent,
+                  diskTotalGb: sm.disk_total_gb,
+                  diskUsedGb: sm.disk_used_gb,
+                  diskFreeGb: sm.disk_free_gb,
+                  diskPercent: sm.disk_percent,
+                  uptimeSeconds: sm.uptime_seconds,
+                  softwareHealth: sm.software_health || "OK",
+                  timestamp: sm.timestamp,
+                });
               }
             }
 
@@ -417,6 +438,10 @@ export function useConnectionAndLogService(
 
                 const name: string = s.name || "";
 
+                if (name === "esp32_locomotion_heartbeat" || s.source === "esp32_locomotion") {
+                  setEsp32LocomotionStatus("CONNECTED");
+                }
+
                 // Pi 5 host diagnostics fallback
                 if (name === "pi5_cpu_temperature") {
                   setPi5SystemMetrics((prev) => ({ ...prev, cpuTemp: Number(s.value) }));
@@ -426,6 +451,14 @@ export function useConnectionAndLogService(
                   setPi5SystemMetrics((prev) => ({ ...prev, ramUsedMb: Number(s.value) }));
                 } else if (name === "pi5_ram_total_mb") {
                   setPi5SystemMetrics((prev) => ({ ...prev, ramTotalMb: Number(s.value) }));
+                } else if (name === "pi5_ram_percent") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, ramPercent: Number(s.value) }));
+                } else if (name === "pi5_disk_used_gb") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, diskUsedGb: Number(s.value) }));
+                } else if (name === "pi5_disk_free_gb") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, diskFreeGb: Number(s.value) }));
+                } else if (name === "pi5_disk_total_gb") {
+                  setPi5SystemMetrics((prev) => ({ ...prev, diskTotalGb: Number(s.value) }));
                 } else if (name === "pi5_uptime_seconds") {
                   setPi5SystemMetrics((prev) => ({ ...prev, uptimeSeconds: Number(s.value) }));
                 }
@@ -506,6 +539,7 @@ export function useConnectionAndLogService(
         };
 
         socket.onclose = (event: CloseEvent) => {
+          activeSocketRef.current = null;
           if (stopped) return;
           isConnectingRef.current = false;
           if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
@@ -564,6 +598,7 @@ export function useConnectionAndLogService(
 
     return () => {
       stopped = true;
+      activeSocketRef.current = null;
       isConnectingRef.current = false;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
@@ -610,6 +645,9 @@ export function useConnectionAndLogService(
   // Safety Arm / Disarm Actions
   const armRover = useCallback(async (): Promise<boolean> => {
     try {
+      if (activeSocketRef.current && activeSocketRef.current.readyState === WebSocket.OPEN) {
+        activeSocketRef.current.send(JSON.stringify({ type: "PING", timestamp: new Date().toISOString() }));
+      }
       const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/arm`, {
         method: "POST",
         headers: {
@@ -620,6 +658,7 @@ export function useConnectionAndLogService(
       const data = await res.json();
       if (res.ok) {
         setArmingState("ARMED");
+        setActiveFault(null);
         addEvent("INFO", "SAFETY", "Rover software armed: transmission enabled.");
         return true;
       } else {
@@ -655,6 +694,9 @@ export function useConnectionAndLogService(
 
   const clearFault = useCallback(async (): Promise<boolean> => {
     try {
+      if (activeSocketRef.current && activeSocketRef.current.readyState === WebSocket.OPEN) {
+        activeSocketRef.current.send(JSON.stringify({ type: "PING", timestamp: new Date().toISOString() }));
+      }
       const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/clear-fault`, {
         method: "POST",
         headers: {

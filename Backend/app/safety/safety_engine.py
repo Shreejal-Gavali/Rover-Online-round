@@ -80,11 +80,22 @@ class SafetyEngine:
         """
         Record genuine ESP32 locomotion controller heartbeat.
         Enforces monotonic sequence check and updates link state to CONNECTED.
+        When disconnected or timed out, accepts the incoming sequence as a new session.
         """
+        is_disconnected = (self._drive_controller_link != LinkStateEnum.CONNECTED)
+        timed_out = (
+            self._last_drive_controller_heartbeat > 0.0
+            and (time.monotonic() - self._last_drive_controller_heartbeat) > 3.0
+        )
+
         if sequence is not None:
-            if sequence <= self._last_drive_controller_seq:
-                return False  # Reject duplicate or out-of-order sequence
-            self._last_drive_controller_seq = sequence
+            if is_disconnected or timed_out:
+                # Fresh connection / session after disconnection: reset sequence tracking
+                self._last_drive_controller_seq = sequence
+            elif sequence <= self._last_drive_controller_seq:
+                return False  # Reject duplicate or out-of-order sequence while actively connected
+            else:
+                self._last_drive_controller_seq = sequence
 
         self._last_drive_controller_heartbeat = time.monotonic()
         if self._drive_controller_link != LinkStateEnum.CONNECTED:
@@ -106,6 +117,7 @@ class SafetyEngine:
             if self._gateway_link != LinkStateEnum.CONNECTED:
                 return False, "Cannot arm: Raspberry Pi gateway is not connected."
 
+        self.record_operator_activity()
         self._arming_state = SoftwareArmingState.ARMED
         await TelemetryRepository.log_event("INFO", "SAFETY", "Rover software armed by operator.")
         return True, "Rover successfully armed."
@@ -137,6 +149,7 @@ class SafetyEngine:
         prev = self._active_fault
         self._active_fault = None
         self._arming_state = SoftwareArmingState.DISARMED
+        self.record_operator_activity()
         await TelemetryRepository.log_event("INFO", "SAFETY", f"Fault cleared: was ({prev}). System DISARMED.")
         return True, "Fault cleared. System in DISARMED state; explicit re-arm required."
 

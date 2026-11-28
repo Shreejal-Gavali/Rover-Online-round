@@ -39,7 +39,7 @@ class TelemetryValue(BaseModel):
 
 
 class TelemetryMessage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     schema_version: Literal["1.0"] = "1.0"
     message_type: Literal["telemetry"] = "telemetry"
@@ -51,6 +51,8 @@ class TelemetryMessage(BaseModel):
     sequence: int = Field(ge=0)
 
     mode_context: ModeContext = Field(default_factory=ModeContext)
+    devices: dict[str, bool] | None = None
+    system_metrics: dict[str, Any] | None = None
     telemetry: list[TelemetryValue] = Field(default_factory=list)
 
 

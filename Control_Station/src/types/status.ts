@@ -44,18 +44,18 @@ export interface DeviceConnectivity {
 }
 
 export interface Pi5SystemMetrics {
-  cpuTemp?: number;
-  cpuUsage?: number;
-  ramTotalMb?: number;
-  ramUsedMb?: number;
-  ramAvailableMb?: number;
-  ramPercent?: number;
-  diskTotalGb?: number;
-  diskUsedGb?: number;
-  diskFreeGb?: number;
-  diskPercent?: number;
-  uptimeSeconds?: number;
-  softwareHealth?: string;
-  timestamp?: string;
-  telemetryAgeSeconds?: number;
+  cpuTemp?: number | null;
+  cpuUsage?: number | null;
+  ramTotalMb?: number | null;
+  ramUsedMb?: number | null;
+  ramAvailableMb?: number | null;
+  ramPercent?: number | null;
+  diskTotalGb?: number | null;
+  diskUsedGb?: number | null;
+  diskFreeGb?: number | null;
+  diskPercent?: number | null;
+  uptimeSeconds?: number | null;
+  softwareHealth?: string | null;
+  timestamp?: string | null;
+  telemetryAgeSeconds?: number | null;
 }

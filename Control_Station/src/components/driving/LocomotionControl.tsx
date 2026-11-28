@@ -36,12 +36,12 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
           <span
             className="pill active"
             style={{
-              backgroundColor: "#2b2510",
-              color: "#e3b341",
-              border: "1px solid #594a1b",
+              backgroundColor: "#163a23",
+              color: "#3fb950",
+              border: "1px solid #238636",
             }}
           >
-            TRANSMISSION INHIBITED (NO MOTORS ATTACHED)
+            TRANSMISSION ACTIVE (ARMED)
           </span>
         ) : (
           <span className="pill locked">TRANSMISSION INHIBITED (DISARMED)</span>

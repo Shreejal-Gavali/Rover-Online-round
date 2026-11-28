@@ -57,6 +57,7 @@ async def get_system_status():
 @router.post("/safety/arm")
 async def arm_rover(user: str = Depends(get_authenticated_operator)):
     """Operator request to arm rover software."""
+    safety_engine.record_operator_activity()
     success, message = await safety_engine.arm_rover()
     if not success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
@@ -69,6 +70,7 @@ async def disarm_rover(
     user: str = Depends(get_authenticated_operator),
 ):
     """Operator request to disarm rover software."""
+    safety_engine.record_operator_activity()
     success, message = await safety_engine.disarm_rover(reason=reason)
     return {"status": "SUCCESS", "arming_state": safety_engine.arming_state.value, "message": message}
 
@@ -76,6 +78,7 @@ async def disarm_rover(
 @router.post("/safety/clear-fault")
 async def clear_fault(user: str = Depends(get_authenticated_operator)):
     """Clear latched fault and return system to DISARMED state."""
+    safety_engine.record_operator_activity()
     success, message = await safety_engine.clear_fault()
     return {"status": "SUCCESS", "arming_state": safety_engine.arming_state.value, "message": message}
 

@@ -78,7 +78,11 @@ class RoverGatewayWebSocketManager:
             return False
 
         msg_type = packet.get("message_type") or packet.get("type")
-        if not msg_type or msg_type not in ALLOWED_STAGE6A_GATEWAY_MESSAGE_TYPES:
+        is_allowed = bool(msg_type and msg_type in ALLOWED_STAGE6A_GATEWAY_MESSAGE_TYPES)
+        if not is_allowed and msg_type == "rover_command" and packet.get("target") == "drive" and settings.hardware_drive_authorized:
+            is_allowed = True
+
+        if not is_allowed:
             target = packet.get("target", "unspecified")
             cmd_type = packet.get("command_type", "")
             logger.warning(
@@ -91,6 +95,7 @@ class RoverGatewayWebSocketManager:
             return False
 
         try:
+            logger.info(f"[DISPATCH -> PI] Relaying '{msg_type}' (target={packet.get('target')}, cmd={packet.get('command_type')}) to Raspberry Pi 5")
             await self.active_gateway.send_json(packet)
             return True
         except Exception as e:
@@ -427,15 +432,15 @@ async def rover_websocket_endpoint(websocket: WebSocket):
             # Hardware Telemetry Ingestion from Raspberry Pi 5
             if msg_type in ("telemetry", "telemetry_snapshot"):
                 try:
+                    from app.api.v1_routes import get_active_state_manager
+                    state_mgr = get_active_state_manager()
+
+                    # Ingest host system metrics if supplied
+                    if "system_metrics" in data and isinstance(data["system_metrics"], dict):
+                        state_mgr.set_pi5_system_metrics(data["system_metrics"])
+
                     telemetry_msg = TelemetryMessage(**data) if "schema_version" in data else None
                     if telemetry_msg:
-                        from app.api.v1_routes import get_active_state_manager
-                        state_mgr = get_active_state_manager()
-
-                        # Ingest host system metrics if supplied
-                        if "system_metrics" in data and isinstance(data["system_metrics"], dict):
-                            state_mgr.set_pi5_system_metrics(data["system_metrics"])
-
                         # Update drive controller link if device status or sample is attached
                         devices_dict = data.get("devices")
                         if isinstance(devices_dict, dict) and devices_dict.get("esp32_locomotion") is True:
@@ -472,10 +477,10 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                             if raw_channels:
                                 await TelemetryRepository.save_channels(envelope_id, raw_channels)
 
-                            # Broadcast live snapshot to operators
-                            snapshot = state_mgr.get_snapshot()
-                            await operator_ws_manager.broadcast(snapshot)
-                            await legacy_ws_manager.broadcast(snapshot)
+                    # Always broadcast live snapshot to operators so metrics/states stream in real-time
+                    snapshot = state_mgr.get_snapshot()
+                    await operator_ws_manager.broadcast(snapshot)
+                    await legacy_ws_manager.broadcast(snapshot)
                 except Exception as e:
                     logger.error(f"Error ingesting hardware telemetry from Pi: {e}")
 
