@@ -25,7 +25,6 @@ function App() {
     roverSpeed,
     batteryVoltage,
     dataLoggerReadings,
-    armJoints,
     armRover,
     disarmRover,
     clearFault,
@@ -89,13 +88,13 @@ function App() {
           {/* Card 3: ESP32 Arm */}
           <div className="connectivity-card">
             <div className="connectivity-card-header">
-              <span className="connectivity-card-title">ESP32 Arm (5-DOF + Gripper)</span>
+              <span className="connectivity-card-title">ESP32 Arm (3 Linear Actuators)</span>
               <StatusBadge
                 status={esp32ArmStatus}
                 label={esp32ArmStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
               />
             </div>
-            <span className="connectivity-card-detail">5 Joint Servos + Gripper &bull; Hardware Not Attached</span>
+            <span className="connectivity-card-detail">3x 12V Linear Actuators &bull; Hold-to-Run (Main Arm, Elbow, Bucket)</span>
           </div>
 
           {/* Card 4: Data Logger */}
@@ -138,7 +137,8 @@ function App() {
         />
         <ArmControl
           isArmed={isArmed}
-          armJoints={armJoints}
+          esp32ArmStatus={esp32ArmStatus}
+          activeFault={activeFault}
           onSendArmCommand={sendArmCommand}
         />
       </main>

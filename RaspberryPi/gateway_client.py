@@ -19,6 +19,7 @@ Role:
 
 import os
 import sys
+import glob
 import time
 import json
 import shutil
@@ -52,6 +53,10 @@ TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "1.0"))
 ESP32_UDP_PORT = int(os.getenv("ESP32_UDP_PORT", "4210"))
 ESP32_EXPECTED_IP = os.getenv("ESP32_EXPECTED_IP", "10.42.0.122")
 
+# ESP32 Arm UDP Configuration (separate port and IP from locomotion)
+ESP32_ARM_UDP_PORT = int(os.getenv("ESP32_ARM_UDP_PORT", "4211"))
+ESP32_ARM_EXPECTED_IP = os.getenv("ESP32_ARM_EXPECTED_IP", "10.42.0.123")
+
 START_TIME = time.time()
 _last_cpu_times: Tuple[int, int] | None = None
 
@@ -62,27 +67,40 @@ _last_cpu_times: Tuple[int, int] | None = None
 
 class ESP32HeartbeatTracker:
     """
-    Validates genuine UDP heartbeats from ESP32 locomotion controller.
+    Validates genuine UDP heartbeats from ESP32 controllers (locomotion and arm).
     Enforces IP verification, JSON integrity, controller identity, and monotonic sequence numbers.
     """
     def __init__(self, allowed_ip: str = ESP32_EXPECTED_IP):
         self.allowed_ip = allowed_ip
+        # Locomotion ESP32 tracking
         self.last_sender_ip: str = allowed_ip
         self.last_heartbeat_time: float = 0.0
         self.last_sequence: int = -1
         self.last_uptime_ms: int = 0
+
+        # Arm ESP32 tracking
+        self.arm_last_sender_ip: str = "10.42.0.123"
+        self.arm_last_heartbeat_time: float = 0.0
+        self.arm_last_sequence: int = -1
+        self.arm_last_uptime_ms: int = 0
 
     def is_alive(self, timeout_sec: float = 3.0) -> bool:
         if self.last_heartbeat_time <= 0.0:
             return False
         return (time.monotonic() - self.last_heartbeat_time) < timeout_sec
 
+    def is_arm_alive(self, timeout_sec: float = 3.0) -> bool:
+        if self.arm_last_heartbeat_time <= 0.0:
+            return False
+        return (time.monotonic() - self.arm_last_heartbeat_time) < timeout_sec
+
     def validate_and_parse(self, data: bytes, sender_ip: str) -> dict | None:
         # 1. Validate actual sender IP (matches configured ESP32 IP, hotspot subnet, or loopback for testing)
         is_valid_sender = (
             sender_ip == self.allowed_ip
             or sender_ip == "127.0.0.1"
-            or (self.allowed_ip.startswith("10.42.0.") and sender_ip.startswith("10.42.0."))
+            or sender_ip.startswith("10.42.0.")
+            or sender_ip.startswith("192.168.")
         )
         if not is_valid_sender:
             logger.warning(f"Rejected UDP heartbeat from unauthorized sender IP: {sender_ip}")
@@ -100,7 +118,7 @@ class ESP32HeartbeatTracker:
 
         # 3. Validate controller identity
         device = payload.get("device")
-        if device != "esp32_locomotion":
+        if device not in ("esp32_locomotion", "esp32_arm"):
             logger.warning(f"Rejected UDP heartbeat with invalid controller identity: '{device}'")
             return None
 
@@ -115,29 +133,54 @@ class ESP32HeartbeatTracker:
             logger.warning(f"Rejected UDP heartbeat with invalid sequence number: {seq}")
             return None
 
-        timed_out = (self.last_heartbeat_time <= 0.0) or ((time.monotonic() - self.last_heartbeat_time) > 3.0)
-        if timed_out or (self.last_sequence >= 0 and seq < self.last_sequence):
-            logger.info(f"[ESP32 UDP] Session established / reboot recognized (seq={seq}, last_seq={self.last_sequence})")
-        elif seq == self.last_sequence:
-            logger.warning(f"Rejected duplicate UDP heartbeat seq={seq} (last_seq={self.last_sequence})")
-            return None
+        uptime_ms = int(payload.get("uptime_ms", 0))
 
-        self.last_sequence = seq
-        self.last_sender_ip = sender_ip
-        self.last_heartbeat_time = time.monotonic()
-        self.last_uptime_ms = int(payload.get("uptime_ms", 0))
+        if device == "esp32_arm":
+            timed_out = (self.arm_last_heartbeat_time <= 0.0) or ((time.monotonic() - self.arm_last_heartbeat_time) > 3.0)
+            if timed_out or (self.arm_last_sequence >= 0 and seq < self.arm_last_sequence):
+                logger.info(f"[ESP32 ARM UDP] Session established / reboot recognized (seq={seq}, last_seq={self.arm_last_sequence})")
+            elif seq == self.arm_last_sequence:
+                logger.warning(f"Rejected duplicate ARM UDP heartbeat seq={seq}")
+                return None
 
-        logger.info(f"[ESP32 UDP] Accepted genuine heartbeat from {sender_ip} (seq={seq}, uptime={self.last_uptime_ms}ms)")
+            self.arm_last_sequence = seq
+            self.arm_last_sender_ip = sender_ip
+            self.arm_last_heartbeat_time = time.monotonic()
+            self.arm_last_uptime_ms = uptime_ms
 
-        return {
-            "type": "CONTROLLER_HEARTBEAT",
-            "controller": "esp32_locomotion",
-            "status": "CONNECTED",
-            "source_ip": sender_ip,
-            "uptime_ms": self.last_uptime_ms,
-            "sequence": seq,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
+            logger.info(f"[ESP32 ARM UDP] Accepted genuine heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
+            return {
+                "type": "CONTROLLER_HEARTBEAT",
+                "controller": "esp32_arm",
+                "status": "CONNECTED",
+                "source_ip": sender_ip,
+                "uptime_ms": uptime_ms,
+                "sequence": seq,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        else:
+            timed_out = (self.last_heartbeat_time <= 0.0) or ((time.monotonic() - self.last_heartbeat_time) > 3.0)
+            if timed_out or (self.last_sequence >= 0 and seq < self.last_sequence):
+                logger.info(f"[ESP32 UDP] Session established / reboot recognized (seq={seq}, last_seq={self.last_sequence})")
+            elif seq == self.last_sequence:
+                logger.warning(f"Rejected duplicate UDP heartbeat seq={seq} (last_seq={self.last_sequence})")
+                return None
+
+            self.last_sequence = seq
+            self.last_sender_ip = sender_ip
+            self.last_heartbeat_time = time.monotonic()
+            self.last_uptime_ms = uptime_ms
+
+            logger.info(f"[ESP32 UDP] Accepted genuine heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
+            return {
+                "type": "CONTROLLER_HEARTBEAT",
+                "controller": "esp32_locomotion",
+                "status": "CONNECTED",
+                "source_ip": sender_ip,
+                "uptime_ms": uptime_ms,
+                "sequence": seq,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
 
 
 class ESP32UDPProtocol(asyncio.DatagramProtocol):
@@ -391,6 +434,8 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
         },
     ]
 
+    esp32_arm_active = tracker.is_arm_alive() if tracker else False
+
     if esp32_active and tracker:
         samples.append({
             "name": "esp32_locomotion_heartbeat",
@@ -402,6 +447,17 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
             "sequence": tracker.last_sequence,
         })
 
+    if esp32_arm_active and tracker:
+        samples.append({
+            "name": "esp32_arm_heartbeat",
+            "value": 1.0,
+            "unit": "state",
+            "validity": "valid",
+            "timestamp": now_iso,
+            "source": "esp32_arm",
+            "sequence": tracker.arm_last_sequence,
+        })
+
     return {
         "schema_version": "1.0",
         "message_type": "telemetry",
@@ -411,7 +467,7 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
         "devices": {
             "pi5_gateway": True,
             "esp32_locomotion": esp32_active,
-            "esp32_arm": False,
+            "esp32_arm": esp32_arm_active,
             "data_logger": False,
         },
         "system_metrics": system_metrics,
@@ -473,8 +529,38 @@ async def handle_backend_message(
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             await ws.send(json.dumps(ack))
+
+        elif target in ("arm",):
+            targets = incoming.get("targets", [])
+            arm_ip = tracker.arm_last_sender_ip if (tracker and tracker.arm_last_sender_ip) else ESP32_ARM_EXPECTED_IP
+            for t in targets:
+                act_id = str(t.get("actuator_id", "")).upper()
+                val = float(t.get("target_value", 0.0))
+                if val > 0.0:
+                    cmd_str = f"{act_id}:EXTEND"
+                elif val < 0.0:
+                    cmd_str = f"{act_id}:RETRACT"
+                else:
+                    cmd_str = f"{act_id}:STOP"
+
+                payload_bytes = cmd_str.encode("utf-8")
+                if transport is not None and not transport.is_closing():
+                    # Send arm commands to the Arm ESP32's dedicated UDP port
+                    transport.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
+                    logger.info(f"[UDP TX -> ESP32-ARM] Forwarded arm command '{cmd_str}' to {arm_ip}:{ESP32_ARM_UDP_PORT}")
+                else:
+                    logger.warning(f"UDP transport not ready to forward arm command: {cmd_str}")
+
+            ack = {
+                "message_type": "command_ack",
+                "cmd_id": cmd_id,
+                "source": "pi5_gateway",
+                "state": "EXECUTED",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            await ws.send(json.dumps(ack))
         else:
-            # Non-drive hardware (arm, sensors) remains inhibited
+            # Non-drive/arm hardware (sensors) remains inhibited
             logger.warning(f"[SAFETY INTERLOCK] Backend attempted command dispatch ({cmd_type} -> {target}). Actuator not attached.")
             rej_ack = {
                 "message_type": "command_ack",
@@ -553,14 +639,25 @@ async def run_gateway():
 
     # Start asynchronous UDP listener for genuine ESP32 locomotion heartbeats
     loop = asyncio.get_running_loop()
+    transport = None
+    arm_transport = None
     try:
         transport, protocol = await loop.create_datagram_endpoint(
             lambda: ESP32UDPProtocol(tracker, hb_queue),
             local_addr=("0.0.0.0", ESP32_UDP_PORT),
         )
-        logger.info(f"ESP32 UDP listener active on 0.0.0.0:{ESP32_UDP_PORT}")
+        logger.info(f"ESP32 Locomotion UDP listener active on 0.0.0.0:{ESP32_UDP_PORT}")
     except Exception as e:
-        logger.warning(f"Could not bind UDP listener on 0.0.0.0:{ESP32_UDP_PORT}: {e}")
+        logger.warning(f"Could not bind Locomotion UDP listener on 0.0.0.0:{ESP32_UDP_PORT}: {e}")
+
+    try:
+        arm_transport, arm_protocol = await loop.create_datagram_endpoint(
+            lambda: ESP32UDPProtocol(tracker, hb_queue),
+            local_addr=("0.0.0.0", ESP32_ARM_UDP_PORT),
+        )
+        logger.info(f"ESP32 Arm UDP listener active on 0.0.0.0:{ESP32_ARM_UDP_PORT}")
+    except Exception as e:
+        logger.warning(f"Could not bind Arm UDP listener on 0.0.0.0:{ESP32_ARM_UDP_PORT}: {e}")
 
     while True:
         try:

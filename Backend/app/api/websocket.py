@@ -79,7 +79,7 @@ class RoverGatewayWebSocketManager:
 
         msg_type = packet.get("message_type") or packet.get("type")
         is_allowed = bool(msg_type and msg_type in ALLOWED_STAGE6A_GATEWAY_MESSAGE_TYPES)
-        if not is_allowed and msg_type == "rover_command" and packet.get("target") == "drive" and settings.hardware_drive_authorized:
+        if not is_allowed and msg_type == "rover_command" and packet.get("target") in ("drive", "locomotion", "arm") and settings.hardware_drive_authorized:
             is_allowed = True
 
         if not is_allowed:

@@ -29,6 +29,13 @@ class SafetyConfig(BaseModel):
             "wrist_pitch": (-90.0, 90.0),
             "wrist_roll": (-180.0, 180.0),
             "gripper": (0.0, 100.0),
+            # 3 Linear Actuators (A1: Main Arm, A2: Elbow, A3: Bucket)
+            "a1": (-1.0, 100.0),
+            "a2": (-1.0, 100.0),
+            "a3": (-1.0, 100.0),
+            "actuator_1": (-1.0, 100.0),
+            "actuator_2": (-1.0, 100.0),
+            "actuator_3": (-1.0, 100.0),
         }
     )
 

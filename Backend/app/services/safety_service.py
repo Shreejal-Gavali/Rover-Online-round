@@ -118,34 +118,54 @@ class SafetyService:
                                 reasons.append(f"Invalid WASD key '{k}': must be one of ['w', 'a', 's', 'd']")
 
             elif target == "arm":
-                joint = payload.get("joint")
-                angle = payload.get("angle")
-                if joint and angle is not None:
-                    joint_norm = joint.lower().replace("-", "_")
-                    limits = self.config.joint_limits.get(joint_norm)
-                    if limits:
-                        min_ang, max_ang = limits
+                # Check 3 linear actuators targets list if present
+                targets = payload.get("targets") if isinstance(payload, dict) else (payload if isinstance(payload, list) else None)
+                if isinstance(targets, list):
+                    for t in targets:
+                        act_id = str(t.get("actuator_id", "")).lower().replace("-", "_")
+                        limits = self.config.joint_limits.get(act_id)
+                        if not limits:
+                            reasons.append(f"Unknown arm actuator '{act_id}'")
+                        else:
+                            val = t.get("target_value")
+                            if val is not None:
+                                try:
+                                    v_float = float(val)
+                                    if v_float < limits[0] or v_float > limits[1]:
+                                        reasons.append(
+                                            f"Actuator '{act_id}' target {v_float} outside safe boundary {limits}"
+                                        )
+                                except (ValueError, TypeError):
+                                    reasons.append(f"Invalid target value for actuator '{act_id}': {val}")
+                else:
+                    joint = payload.get("joint")
+                    angle = payload.get("angle")
+                    if joint and angle is not None:
+                        joint_norm = joint.lower().replace("-", "_")
+                        limits = self.config.joint_limits.get(joint_norm)
+                        if limits:
+                            min_ang, max_ang = limits
+                            try:
+                                ang_val = float(angle)
+                                if ang_val < min_ang or ang_val > max_ang:
+                                    reasons.append(
+                                        f"Arm joint '{joint}' angle {ang_val}° outside safe boundary [{min_ang}°, {max_ang}°]"
+                                    )
+                            except (ValueError, TypeError):
+                                reasons.append(f"Invalid angle format for joint '{joint}': {angle}")
+
+                    # Gripper check
+                    gripper = payload.get("gripper")
+                    if gripper is not None:
                         try:
-                            ang_val = float(angle)
-                            if ang_val < min_ang or ang_val > max_ang:
+                            grip_val = float(gripper)
+                            grip_limits = self.config.joint_limits.get("gripper", (0.0, 100.0))
+                            if grip_val < grip_limits[0] or grip_val > grip_limits[1]:
                                 reasons.append(
-                                    f"Arm joint '{joint}' angle {ang_val}° outside safe boundary [{min_ang}°, {max_ang}°]"
+                                    f"Gripper value {grip_val} outside safe boundary {grip_limits}"
                                 )
                         except (ValueError, TypeError):
-                            reasons.append(f"Invalid angle format for joint '{joint}': {angle}")
-
-                # Gripper check
-                gripper = payload.get("gripper")
-                if gripper is not None:
-                    try:
-                        grip_val = float(gripper)
-                        grip_limits = self.config.joint_limits.get("gripper", (0.0, 100.0))
-                        if grip_val < grip_limits[0] or grip_val > grip_limits[1]:
-                            reasons.append(
-                                f"Gripper value {grip_val} outside safe boundary {grip_limits}"
-                            )
-                    except (ValueError, TypeError):
-                        reasons.append(f"Invalid gripper format: {gripper}")
+                            reasons.append(f"Invalid gripper format: {gripper}")
 
         passed = len(reasons) == 0
         return SafetyCheckResult(
