@@ -1,6 +1,6 @@
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict
+from typing import Any, Dict, Optional
 from app.core.config import settings
 from app.schemas.telemetry import TelemetryMessage, TelemetryValue
 from app.db.database import Database, get_db

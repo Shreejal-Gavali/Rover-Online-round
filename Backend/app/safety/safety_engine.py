@@ -19,6 +19,8 @@ class SafetyEngine:
         self._last_rover_heartbeat: float = time.time()
         self._last_drive_controller_heartbeat: float = 0.0
         self._last_drive_controller_seq: int = -1
+        self._last_arm_controller_heartbeat: float = 0.0
+        self._last_arm_controller_seq: int = -1
 
         self._gateway_link: LinkStateEnum = LinkStateEnum.DISCONNECTED
         self._drive_controller_link: LinkStateEnum = LinkStateEnum.DISCONNECTED
@@ -82,24 +84,50 @@ class SafetyEngine:
         Enforces monotonic sequence check and updates link state to CONNECTED.
         When disconnected or timed out, accepts the incoming sequence as a new session.
         """
-        is_disconnected = (self._drive_controller_link != LinkStateEnum.CONNECTED)
-        timed_out = (
-            self._last_drive_controller_heartbeat > 0.0
-            and (time.monotonic() - self._last_drive_controller_heartbeat) > 3.0
+        return self._record_controller_heartbeat(
+            link_attr="_drive_controller_link",
+            hb_attr="_last_drive_controller_heartbeat",
+            seq_attr="_last_drive_controller_seq",
+            sequence=sequence,
         )
+
+    def record_arm_controller_heartbeat(self, sequence: int | None = None) -> bool:
+        """
+        Record genuine ESP32 arm controller heartbeat.
+        Enforces monotonic sequence check and updates link state to CONNECTED.
+        """
+        return self._record_controller_heartbeat(
+            link_attr="_arm_controller_link",
+            hb_attr="_last_arm_controller_heartbeat",
+            seq_attr="_last_arm_controller_seq",
+            sequence=sequence,
+        )
+
+    def _record_controller_heartbeat(
+        self,
+        link_attr: str,
+        hb_attr: str,
+        seq_attr: str,
+        sequence: int | None = None,
+    ) -> bool:
+        current_link = getattr(self, link_attr)
+        last_hb = getattr(self, hb_attr)
+        last_seq = getattr(self, seq_attr)
+
+        is_disconnected = (current_link != LinkStateEnum.CONNECTED)
+        timed_out = last_hb > 0.0 and (time.monotonic() - last_hb) > 3.0
 
         if sequence is not None:
             if is_disconnected or timed_out:
-                # Fresh connection / session after disconnection: reset sequence tracking
-                self._last_drive_controller_seq = sequence
-            elif sequence <= self._last_drive_controller_seq:
-                return False  # Reject duplicate or out-of-order sequence while actively connected
+                setattr(self, seq_attr, sequence)
+            elif sequence <= last_seq:
+                return False
             else:
-                self._last_drive_controller_seq = sequence
+                setattr(self, seq_attr, sequence)
 
-        self._last_drive_controller_heartbeat = time.monotonic()
-        if self._drive_controller_link != LinkStateEnum.CONNECTED:
-            self._drive_controller_link = LinkStateEnum.CONNECTED
+        setattr(self, hb_attr, time.monotonic())
+        if current_link != LinkStateEnum.CONNECTED:
+            setattr(self, link_attr, LinkStateEnum.CONNECTED)
         return True
 
     async def arm_rover(self) -> tuple[bool, str]:
@@ -186,11 +214,14 @@ class SafetyEngine:
                 self._gateway_link = LinkStateEnum.DISCONNECTED
                 await self.latch_fault(f"Rover gateway Wi-Fi link timeout (> {pi_timeout_ms} ms)")
 
-        # 3. Drive Controller (ESP32 Locomotion) Heartbeat Watchdog (3-second timeout using monotonic time)
+        # 3. Drive & Arm Controller (ESP32) Heartbeat Watchdogs (3-second timeout using monotonic time)
+        controller_timeout_sec = 3.0
         if self._drive_controller_link == LinkStateEnum.CONNECTED:
-            drive_timeout_sec = 3.0
-            if (time.monotonic() - self._last_drive_controller_heartbeat) > drive_timeout_sec:
+            if (time.monotonic() - self._last_drive_controller_heartbeat) > controller_timeout_sec:
                 self._drive_controller_link = LinkStateEnum.DISCONNECTED
+        if self._arm_controller_link == LinkStateEnum.CONNECTED:
+            if (time.monotonic() - self._last_arm_controller_heartbeat) > controller_timeout_sec:
+                self._arm_controller_link = LinkStateEnum.DISCONNECTED
 
 
 safety_engine = SafetyEngine()

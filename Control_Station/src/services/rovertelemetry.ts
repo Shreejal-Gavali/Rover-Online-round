@@ -441,6 +441,9 @@ export function useConnectionAndLogService(
                 if (name === "esp32_locomotion_heartbeat" || s.source === "esp32_locomotion") {
                   setEsp32LocomotionStatus("CONNECTED");
                 }
+                if (name === "esp32_arm_heartbeat" || s.source === "esp32_arm") {
+                  setEsp32ArmStatus("CONNECTED");
+                }
 
                 // Pi 5 host diagnostics fallback
                 if (name === "pi5_cpu_temperature") {

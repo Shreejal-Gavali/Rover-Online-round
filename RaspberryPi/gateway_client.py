@@ -43,8 +43,8 @@ logging.basicConfig(
 logger = logging.getLogger("pi5_gateway")
 
 # Default network configuration (overridable via environment variables)
-# Windows Laptop Wi-Fi / Hotspot IP is 10.42.0.136 (Pi hotspot gateway: 10.42.0.1)
-BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST", "10.42.0.136")
+# Windows Laptop Wi-Fi / Hotspot IP is 10.42.0.27 (Pi hotspot gateway: 10.42.0.1)
+BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST", "10.42.0.27")
 BACKEND_PORT = int(os.getenv("ROVER_BACKEND_PORT", "8000"))
 ROVER_TOKEN = os.getenv("ROVER_AUTH_TOKEN", "dev-rover-gateway-secret-2026")
 TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "1.0"))
@@ -472,8 +472,8 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
         },
         "system_metrics": system_metrics,
         "mode_context": {
-            "selected_mode": "hardware",
-            "confirmed_mode": "hardware",
+            "selected_mode": "full_controlled",
+            "confirmed_mode": "full_controlled",
             "autonomy_active": False,
         },
         "telemetry": samples,
@@ -604,6 +604,7 @@ async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_que
                 logger.info(
                     f"[TX seq={sequence}] CPU: {packet['system_metrics']['cpu_temp_c']}°C | "
                     f"ESP32 Locomotion: {'CONNECTED' if packet['devices']['esp32_locomotion'] else 'OFFLINE'} | "
+                    f"ESP32 Arm: {'CONNECTED' if packet['devices']['esp32_arm'] else 'OFFLINE'} | "
                     f"RAM: {packet['system_metrics']['ram_used_mb']}/{packet['system_metrics']['ram_total_mb']} MB | "
                     f"Disk: {packet['system_metrics']['disk_used_gb']}/{packet['system_metrics']['disk_total_gb']} GB"
                 )

@@ -1,274 +1,205 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 
-// ==============================================================================
-// ROVER 3-ACTUATOR ROBOTIC ARM CONTROLLER FIRMWARE (ESP32)
-// Hardware: 3 Linear Actuators (12V, 7 mm/s, 100 mm stroke, ~2A)
-// Controlled Operation MVP — Hold-to-Run (Deadman Safety Failsafe)
-//
-// Actuator Mapping:
-//   A1: Main Arm  (Base / Shoulder Joint)
-//   A2: Elbow     (Elbow Joint)
-//   A3: Bucket    (Bucket Joint)
-//
-// Driver Topology:
-//   Works with 2-pin H-Bridge drivers (IN1/IN2 or PWM/DIR)
-//   - IN1=HIGH, IN2=LOW  -> EXTEND
-//   - IN1=LOW,  IN2=HIGH -> RETRACT
-//   - IN1=LOW,  IN2=LOW  -> STOP / BRAKE
-// ==============================================================================
+// ── GPIO Pins (PWM + DIR for 3 Linear Actuators) ─────────────────────────────
+const uint8_t PWM_A1 = 27;
+const uint8_t DIR_A1 = 14;
+const uint8_t PWM_A2 = 25;
+const uint8_t DIR_A2 = 26;
+const uint8_t PWM_A3 = 33;
+const uint8_t DIR_A3 = 32;
 
-// --- GPIO Pin Definitions (Configurable for your wiring) ---
-// Actuator 1: Main Arm
-const int PIN_A1_IN1 = 18;
-const int PIN_A1_IN2 = 19;
+// ── Speed (0 - 255) ──────────────────────────────────────────────────────────
+const uint8_t SPEED_NORMAL = 200;
+const uint8_t SPEED_STOP   = 0;
 
-// Actuator 2: Elbow
-const int PIN_A2_IN1 = 22;
-const int PIN_A2_IN2 = 23;
+// ── Network Configuration (DHCP - Gateway auto-detects IP in 10.42.0.x) ─────
+const char*     WIFI_SSID     = "Rover-Control";
+const char*     WIFI_PASSWORD = "RoverSpaceclub";
+const IPAddress DEFAULT_GATEWAY_IP(10, 42, 0, 1);
+const uint16_t  UDP_PORT_ARM  = 4211;
 
-// Actuator 3: Bucket
-const int PIN_A3_IN1 = 32;
-const int PIN_A3_IN2 = 33;
+WiFiUDP udp;
+bool udpStarted = false;
 
-// Onboard Status LED
-#ifndef LED_BUILTIN
-#define LED_BUILTIN 2
-#endif
+// ── Timers & Watchdog ────────────────────────────────────────────────────────
+const unsigned long HEARTBEAT_INTERVAL = 1000; // 1 Hz heartbeat
+const unsigned long COMMAND_TIMEOUT_MS = 800;  // 800 ms deadman failsafe
 
-// --- Communication & Safety Watchdog ---
-// If no command is received within COMMAND_TIMEOUT_MS, all actuators STOP
-// immediately. CRITICAL: Linear actuators have NO limit switches; hold-to-run
-// safety is strictly enforced.
-const unsigned long COMMAND_TIMEOUT_MS = 600;  // 600 ms failsafe timeout
-const unsigned long HEARTBEAT_INTERVAL = 1000; // 1 Hz heartbeat to Pi 5
-
+unsigned long lastHeartbeatTime = 0;
 unsigned long lastCommandTimeA1 = 0;
 unsigned long lastCommandTimeA2 = 0;
 unsigned long lastCommandTimeA3 = 0;
-unsigned long lastHeartbeatTime = 0;
-unsigned long heartbeatSeq = 0;
+unsigned long heartbeatSeq      = 0;
 
-// Track active states: 0 = STOP, 1 = EXTEND, -1 = RETRACT
+// ── Actuator States (0 = STOP, 1 = EXTEND, -1 = RETRACT) ─────────────────────
 int stateA1 = 0;
 int stateA2 = 0;
 int stateA3 = 0;
 
-// --- Network Configuration (Optional Wi-Fi / UDP mode) ---
-const char *WIFI_SSID = "Rover-Control";
-const char *WIFI_PASSWORD = "RoverSpaceclub";
-const IPAddress DEFAULT_GATEWAY_IP(10, 42, 0, 1);
-const IPAddress STATIC_ARM_IP(10, 42, 0, 123);
-const IPAddress SUBNET_MASK(255, 255, 255, 0);
+#ifndef LED_BUILTIN
+#define LED_BUILTIN 2
+#endif
 
-WiFiUDP udp;
-const unsigned int UDP_PORT_ARM = 4211;
-bool wifiEnabled = false;
-
-// ==============================================================================
-// ACTUATOR CONTROL PRIMITIVES
-// ==============================================================================
-
-void stopActuator1() {
-  digitalWrite(PIN_A1_IN1, LOW);
-  digitalWrite(PIN_A1_IN2, LOW);
-  stateA1 = 0;
+// ── PWM Helpers (ESP32 Core 3.x) ─────────────────────────────────────────────
+void attachPWM(uint8_t gpio, uint32_t freq = 20000) {
+  ledcAttach(gpio, freq, 8);
 }
 
-void extendActuator1() {
-  digitalWrite(PIN_A1_IN1, HIGH);
-  digitalWrite(PIN_A1_IN2, LOW);
-  stateA1 = 1;
-  lastCommandTimeA1 = millis();
+void driveActuator(uint8_t pwmPin, uint8_t dirPin, uint8_t speed, bool dir) {
+  digitalWrite(dirPin, dir);
+  ledcWrite(pwmPin, speed);
 }
 
-void retractActuator1() {
-  digitalWrite(PIN_A1_IN1, LOW);
-  digitalWrite(PIN_A1_IN2, HIGH);
-  stateA1 = -1;
-  lastCommandTimeA1 = millis();
+// ── Actuator Actions ─────────────────────────────────────────────────────────
+void extendActuator1()  { driveActuator(PWM_A1, DIR_A1, SPEED_NORMAL, HIGH); stateA1 =  1; lastCommandTimeA1 = millis(); }
+void retractActuator1() { driveActuator(PWM_A1, DIR_A1, SPEED_NORMAL, LOW);  stateA1 = -1; lastCommandTimeA1 = millis(); }
+void stopActuator1()    { driveActuator(PWM_A1, DIR_A1, SPEED_STOP,   LOW);  stateA1 =  0; }
+
+void extendActuator2()  { driveActuator(PWM_A2, DIR_A2, SPEED_NORMAL, HIGH); stateA2 =  1; lastCommandTimeA2 = millis(); }
+void retractActuator2() { driveActuator(PWM_A2, DIR_A2, SPEED_NORMAL, LOW);  stateA2 = -1; lastCommandTimeA2 = millis(); }
+void stopActuator2()    { driveActuator(PWM_A2, DIR_A2, SPEED_STOP,   LOW);  stateA2 =  0; }
+
+void extendActuator3()  { driveActuator(PWM_A3, DIR_A3, SPEED_NORMAL, HIGH); stateA3 =  1; lastCommandTimeA3 = millis(); }
+void retractActuator3() { driveActuator(PWM_A3, DIR_A3, SPEED_NORMAL, LOW);  stateA3 = -1; lastCommandTimeA3 = millis(); }
+void stopActuator3()    { driveActuator(PWM_A3, DIR_A3, SPEED_STOP,   LOW);  stateA3 =  0; }
+
+// ── Command Parser (Matches Pi5 Gateway: "A1:EXTEND", "A2:RETRACT", etc.) ────
+void parseAndExecuteCommand(String cmd) {
+  cmd.trim();
+  if (cmd.length() == 0) return;
+
+  if      (cmd.indexOf("A1:EXTEND")  >= 0) { extendActuator1();  Serial.println("[ARM] A1 EXTEND"); }
+  else if (cmd.indexOf("A1:RETRACT") >= 0) { retractActuator1(); Serial.println("[ARM] A1 RETRACT"); }
+  else if (cmd.indexOf("A1:STOP")    >= 0) { stopActuator1();    Serial.println("[ARM] A1 STOP"); }
+
+  if      (cmd.indexOf("A2:EXTEND")  >= 0) { extendActuator2();  Serial.println("[ARM] A2 EXTEND"); }
+  else if (cmd.indexOf("A2:RETRACT") >= 0) { retractActuator2(); Serial.println("[ARM] A2 RETRACT"); }
+  else if (cmd.indexOf("A2:STOP")    >= 0) { stopActuator2();    Serial.println("[ARM] A2 STOP"); }
+
+  if      (cmd.indexOf("A3:EXTEND")  >= 0) { extendActuator3();  Serial.println("[ARM] A3 EXTEND"); }
+  else if (cmd.indexOf("A3:RETRACT") >= 0) { retractActuator3(); Serial.println("[ARM] A3 RETRACT"); }
+  else if (cmd.indexOf("A3:STOP")    >= 0) { stopActuator3();    Serial.println("[ARM] A3 STOP"); }
 }
 
-void stopActuator2() {
-  digitalWrite(PIN_A2_IN1, LOW);
-  digitalWrite(PIN_A2_IN2, LOW);
-  stateA2 = 0;
-}
+// ── Setup ────────────────────────────────────────────────────────────────────
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
 
-void extendActuator2() {
-  digitalWrite(PIN_A2_IN1, HIGH);
-  digitalWrite(PIN_A2_IN2, LOW);
-  stateA2 = 1;
-  lastCommandTimeA2 = millis();
-}
+  pinMode(DIR_A1, OUTPUT);
+  pinMode(DIR_A2, OUTPUT);
+  pinMode(DIR_A3, OUTPUT);
 
-void retractActuator2() {
-  digitalWrite(PIN_A2_IN1, LOW);
-  digitalWrite(PIN_A2_IN2, HIGH);
-  stateA2 = -1;
-  lastCommandTimeA2 = millis();
-}
+  attachPWM(PWM_A1);
+  attachPWM(PWM_A2);
+  attachPWM(PWM_A3);
 
-void stopActuator3() {
-  digitalWrite(PIN_A3_IN1, LOW);
-  digitalWrite(PIN_A3_IN2, LOW);
-  stateA3 = 0;
-}
-
-void extendActuator3() {
-  digitalWrite(PIN_A3_IN1, HIGH);
-  digitalWrite(PIN_A3_IN2, LOW);
-  stateA3 = 1;
-  lastCommandTimeA3 = millis();
-}
-
-void retractActuator3() {
-  digitalWrite(PIN_A3_IN1, LOW);
-  digitalWrite(PIN_A3_IN2, HIGH);
-  stateA3 = -1;
-  lastCommandTimeA3 = millis();
-}
-
-void stopAllActuators() {
   stopActuator1();
   stopActuator2();
   stopActuator3();
-  digitalWrite(LED_BUILTIN, LOW);
-}
 
-// ==============================================================================
-// COMMAND PARSER
-// Accepts commands via USB Serial or UDP in formats:
-//   "A1:EXTEND", "A1:RETRACT", "A1:STOP"
-//   "A2:EXTEND", "A2:RETRACT", "A2:STOP"
-//   "A3:EXTEND", "A3:RETRACT", "A3:STOP"
-//   "STOP_ALL"
-// Or JSON: {"target":"a1","action":"EXTEND"}
-// ==============================================================================
-
-void parseAndExecuteCommand(const String &rawInput) {
-  String cmd = rawInput;
-  cmd.trim();
-  cmd.toUpperCase();
-
-  if (cmd.length() == 0)
-    return;
-
-  // Global Emergency Stop
-  if (cmd == "STOP" || cmd == "STOP_ALL" || cmd == "ESTOP") {
-    stopAllActuators();
-    Serial.println("{\"ack\":\"STOP_ALL\",\"status\":\"STOPPED\"}");
-    return;
-  }
-
-  // Actuator 1 (Main Arm)
-  if (cmd.indexOf("A1:EXTEND") >= 0 || cmd.indexOf("\"A1\":\"EXTEND\"") >= 0) {
-    extendActuator1();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A1\",\"action\":\"EXTEND\"}");
-  } else if (cmd.indexOf("A1:RETRACT") >= 0 ||
-             cmd.indexOf("\"A1\":\"RETRACT\"") >= 0) {
-    retractActuator1();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A1\",\"action\":\"RETRACT\"}");
-  } else if (cmd.indexOf("A1:STOP") >= 0 ||
-             cmd.indexOf("\"A1\":\"STOP\"") >= 0) {
-    stopActuator1();
-    Serial.println("{\"ack\":\"A1\",\"action\":\"STOP\"}");
-  }
-
-  // Actuator 2 (Elbow)
-  if (cmd.indexOf("A2:EXTEND") >= 0 || cmd.indexOf("\"A2\":\"EXTEND\"") >= 0) {
-    extendActuator2();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A2\",\"action\":\"EXTEND\"}");
-  } else if (cmd.indexOf("A2:RETRACT") >= 0 ||
-             cmd.indexOf("\"A2\":\"RETRACT\"") >= 0) {
-    retractActuator2();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A2\",\"action\":\"RETRACT\"}");
-  } else if (cmd.indexOf("A2:STOP") >= 0 ||
-             cmd.indexOf("\"A2\":\"STOP\"") >= 0) {
-    stopActuator2();
-    Serial.println("{\"ack\":\"A2\",\"action\":\"STOP\"}");
-  }
-
-  // Actuator 3 (Bucket)
-  if (cmd.indexOf("A3:EXTEND") >= 0 || cmd.indexOf("\"A3\":\"EXTEND\"") >= 0) {
-    extendActuator3();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A3\",\"action\":\"EXTEND\"}");
-  } else if (cmd.indexOf("A3:RETRACT") >= 0 ||
-             cmd.indexOf("\"A3\":\"RETRACT\"") >= 0) {
-    retractActuator3();
-    digitalWrite(LED_BUILTIN, HIGH);
-    Serial.println("{\"ack\":\"A3\",\"action\":\"RETRACT\"}");
-  } else if (cmd.indexOf("A3:STOP") >= 0 ||
-             cmd.indexOf("\"A3\":\"STOP\"") >= 0) {
-    stopActuator3();
-    Serial.println("{\"ack\":\"A3\",\"action\":\"STOP\"}");
-  }
-}
-
-// ==============================================================================
-// SETUP
-// ==============================================================================
-
-void setup() {
-  Serial.begin(115200);
-  delay(200);
-
-  // Configure output pins
-  pinMode(PIN_A1_IN1, OUTPUT);
-  pinMode(PIN_A1_IN2, OUTPUT);
-  pinMode(PIN_A2_IN1, OUTPUT);
-  pinMode(PIN_A2_IN2, OUTPUT);
-  pinMode(PIN_A3_IN1, OUTPUT);
-  pinMode(PIN_A3_IN2, OUTPUT);
-  pinMode(LED_BUILTIN, OUTPUT);
-
-  // Failsafe: Initialize all actuators in safe STOPPED state
-  stopAllActuators();
-
-  Serial.println();
-  Serial.println("==================================================");
-  Serial.println("   ROVER ESP32 3-ACTUATOR ARM CONTROLLER");
-  Serial.println("   A1 (Main Arm): IN1=GPIO 18, IN2=GPIO 19");
-  Serial.println("   A2 (Elbow):    IN1=GPIO 22, IN2=GPIO 23");
-  Serial.println("   A3 (Bucket):   IN1=GPIO 32, IN2=GPIO 33");
-  Serial.println("   Deadman Failsafe Watchdog: 600 ms");
-  Serial.println("   USB Serial: 115200 baud");
-  Serial.println("==================================================");
-
-  // Optional: Connect to Wi-Fi if available
   WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true);
+  delay(200);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.config(STATIC_ARM_IP, DEFAULT_GATEWAY_IP, SUBNET_MASK);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  // Non-blocking short wait (5 seconds max for Wi-Fi)
-  unsigned long startWifi = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startWifi < 4000)) {
-    delay(200);
-    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
+  Serial.print("[WIFI] Connecting to ");
+  Serial.println(WIFI_SSID);
+  unsigned long wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 10000) {
+    delay(500);
+    Serial.print('.');
   }
 
   if (WiFi.status() == WL_CONNECTED) {
     udp.begin(UDP_PORT_ARM);
-    wifiEnabled = true;
-    Serial.print("[WIFI] Connected! IP: ");
-    Serial.println(WiFi.localIP());
-    Serial.print("[UDP] Listening on port: ");
-    Serial.println(UDP_PORT_ARM);
+    udpStarted = true;
+    Serial.println("\n[WIFI] Connected! IP: " + WiFi.localIP().toString());
+    Serial.println("[UDP] Listening on port 4211");
   } else {
-    Serial.println(
-        "[WIFI] Standalone USB Serial Mode Active (Wi-Fi not connected).");
+    Serial.print("\n[WIFI] Not connected yet (status=");
+    Serial.print(WiFi.status());
+    Serial.println("). Scanning 2.4GHz networks...");
+    int n = WiFi.scanNetworks();
+    bool found = false;
+    for (int i = 0; i < n; i++) {
+      Serial.printf("  - %s (RSSI %d, ch %d)\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
+      if (WiFi.SSID(i) == WIFI_SSID) found = true;
+    }
+    if (!found) {
+      Serial.println("[WIFI] 'Rover-Control' NOT FOUND in 2.4GHz scan! Check Pi5 hotspot is ON and set to 2.4GHz (bg).");
+    }
   }
-
-  digitalWrite(LED_BUILTIN, LOW);
 }
 
-// ==============================================================================
-// MAIN LOOP
-// ==============================================================================
-c
+// ── Loop ─────────────────────────────────────────────────────────────────────
+void loop() {
+  unsigned long now = millis();
+
+  // Auto-start UDP if Wi-Fi connects after setup()
+  if (!udpStarted && WiFi.status() == WL_CONNECTED) {
+    udp.begin(UDP_PORT_ARM);
+    udpStarted = true;
+    Serial.println("[WIFI] Connected! IP: " + WiFi.localIP().toString());
+    Serial.println("[UDP] Listening on port 4211");
+  }
+
+  // 1. USB Serial commands
+  if (Serial.available() > 0) {
+    String serialLine = Serial.readStringUntil('\n');
+    parseAndExecuteCommand(serialLine);
+  }
+
+  // 2. UDP packets on port 4211
+  if (udpStarted && WiFi.status() == WL_CONNECTED) {
+    int packetSize = udp.parsePacket();
+    if (packetSize > 0) {
+      char udpBuf[128] = {0};
+      int len = udp.read(udpBuf, sizeof(udpBuf) - 1);
+      if (len > 0) {
+        udpBuf[len] = '\0';
+        parseAndExecuteCommand(String(udpBuf));
+      }
+    }
+  }
+
+  // 3. Deadman watchdog failsafe
+  if (stateA1 != 0 && (now - lastCommandTimeA1 > COMMAND_TIMEOUT_MS)) {
+    stopActuator1();
+    Serial.println("[WATCHDOG] A1 timeout -> STOPPED");
+  }
+  if (stateA2 != 0 && (now - lastCommandTimeA2 > COMMAND_TIMEOUT_MS)) {
+    stopActuator2();
+    Serial.println("[WATCHDOG] A2 timeout -> STOPPED");
+  }
+  if (stateA3 != 0 && (now - lastCommandTimeA3 > COMMAND_TIMEOUT_MS)) {
+    stopActuator3();
+    Serial.println("[WATCHDOG] A3 timeout -> STOPPED");
+  }
+
+  // 4. 1 Hz Heartbeat (required keys: "device":"esp32_arm", "status":"OK", "seq", "uptime_ms")
+  if (now - lastHeartbeatTime >= HEARTBEAT_INTERVAL) {
+    lastHeartbeatTime = now;
+    heartbeatSeq++;
+    digitalWrite(LED_BUILTIN, heartbeatSeq % 2);
+
+    String hb = "{\"device\":\"esp32_arm\",\"status\":\"OK\",\"seq\":" + String(heartbeatSeq) +
+                ",\"uptime_ms\":" + String(now) +
+                ",\"a1\":" + String(stateA1) +
+                ",\"a2\":" + String(stateA2) +
+                ",\"a3\":" + String(stateA3) + "}";
+
+    Serial.println(hb);
+
+    if (udpStarted && WiFi.status() == WL_CONNECTED) {
+      IPAddress targetIP = WiFi.gatewayIP();
+      if (targetIP[0] == 0) targetIP = DEFAULT_GATEWAY_IP;
+      udp.beginPacket(targetIP, UDP_PORT_ARM);
+      udp.print(hb);
+      udp.endPacket();
+    }
+  }
+}
