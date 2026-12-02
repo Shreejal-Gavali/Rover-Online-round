@@ -1,6 +1,7 @@
 import "./App.css";
 import { useConnectionAndLogService } from "./services/rovertelemetry";
 import { useKeyboardDrive } from "./hooks/useKeyboardDrive";
+import { useKeyboardArm } from "./hooks/useKeyboardArm";
 import { Header } from "./components/common/Header";
 import { StatusBadge } from "./components/common/StatusBadge";
 import { LocomotionControl } from "./components/driving/LocomotionControl";
@@ -14,7 +15,6 @@ function App() {
     pi5GatewayStatus,
     esp32ArmStatus,
     esp32LocomotionStatus,
-    dataLoggerStatus,
     overallStatus,
     pi5SystemMetrics,
     armingState,
@@ -24,7 +24,6 @@ function App() {
     wheelStates,
     roverSpeed,
     batteryVoltage,
-    dataLoggerReadings,
     armRover,
     disarmRover,
     clearFault,
@@ -41,6 +40,13 @@ function App() {
     isTabActive: true,
     isArmed,
     onDriveIntent: sendDriveCommand,
+    onLogEvent: addEvent,
+  });
+
+  const { keyboardActions } = useKeyboardArm({
+    isTabActive: true,
+    isArmed,
+    onSendArmCommand: sendArmCommand,
     onLogEvent: addEvent,
   });
 
@@ -94,23 +100,7 @@ function App() {
                 label={esp32ArmStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
               />
             </div>
-            <span className="connectivity-card-detail">3x 12V Linear Actuators &bull; Hold-to-Run (Main Arm, Elbow, Bucket)</span>
-          </div>
-
-          {/* Card 4: Data Logger */}
-          <div className="connectivity-card">
-            <div className="connectivity-card-header">
-              <span className="connectivity-card-title">Data Logger / Env Sensors</span>
-              <StatusBadge
-                status={dataLoggerStatus}
-                label={dataLoggerStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
-              />
-            </div>
-            <span className="connectivity-card-detail">
-              {dataLoggerStatus === "CONNECTED" && typeof dataLoggerReadings.temp === "number" && !isNaN(dataLoggerReadings.temp)
-                ? `${dataLoggerReadings.temp.toFixed(1)}°C • ${typeof dataLoggerReadings.humidity === "number" && !isNaN(dataLoggerReadings.humidity) ? dataLoggerReadings.humidity.toFixed(0) : "--"}% RH`
-                : "Environmental Telemetry • Hardware Not Attached"}
-            </span>
+            <span className="connectivity-card-detail">3x 12V Linear Actuators &bull; Hold-to-Run (Base, Elbow, Bucket)</span>
           </div>
         </div>
       </section>
@@ -139,6 +129,7 @@ function App() {
           isArmed={isArmed}
           esp32ArmStatus={esp32ArmStatus}
           activeFault={activeFault}
+          keyboardActions={keyboardActions}
           onSendArmCommand={sendArmCommand}
         />
       </main>

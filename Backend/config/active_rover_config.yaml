@@ -1,11 +1,10 @@
 # ACTIVE HARDWARE CONFIGURATION
 # Configured for Raspberry Pi 5 Gateway on Ubuntu 24.04 LTS (Python 3.12.3)
-# External hardware (drive motors, arm servos, sensors) remains UNCONFIGURED pending physical attachment.
-# Actuator transmission is strictly blocked by default-deny safety interlocks.
+# Drive (UDP 4210) and arm (UDP 4211) commands are authorized for hardware testing.
 
 system:
   mode: "HARDWARE"                      # Active mode: HARDWARE
-  hardware_drive_authorized: true       # Authorized for 2-motor hardware locomotion testing (W, A, S, D)
+  hardware_drive_authorized: true       # Authorized for locomotion and arm actuator commands
 
 network:
   backend_host: "0.0.0.0"               # Listen on all interfaces (Windows IP: 10.17.37.111)

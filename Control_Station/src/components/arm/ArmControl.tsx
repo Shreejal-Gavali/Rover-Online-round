@@ -15,6 +15,7 @@ interface ArmControlProps {
   isArmed?: boolean;
   esp32ArmStatus?: DeviceConnectionStatus;
   activeFault?: string | null;
+  keyboardActions?: Record<"a1" | "a2" | "a3", ArmAction>;
   onSendArmCommand?: (
     targets: Array<{ actuator_id: string; target_value: number; unit?: string }>
   ) => void;
@@ -23,21 +24,27 @@ interface ArmControlProps {
 const ACTUATOR_CONFIGS = [
   {
     id: "a1" as const,
-    label: "ACTUATOR 1 (A1) • MAIN ARM",
+    label: "ACTUATOR 1 (A1) • BASE ACTUATOR",
     joint: "Base / Shoulder Joint",
-    description: "Extends/retracts linear drive to change main arm angle",
+    description: "Extends/retracts linear drive to change base arm angle",
+    extendKey: "U",
+    retractKey: "J",
   },
   {
     id: "a2" as const,
-    label: "ACTUATOR 2 (A2) • ELBOW",
+    label: "ACTUATOR 2 (A2) • ELBOW ACTUATOR",
     joint: "Elbow / Middle Joint",
     description: "Extends/retracts linear drive to change elbow joint angle",
+    extendKey: "I",
+    retractKey: "K",
   },
   {
     id: "a3" as const,
-    label: "ACTUATOR 3 (A3) • BUCKET",
+    label: "ACTUATOR 3 (A3) • BUCKET ACTUATOR",
     joint: "Bucket / End-Effector Joint",
     description: "Extends/retracts linear drive to change bucket angle",
+    extendKey: "O",
+    retractKey: "L",
   },
 ];
 
@@ -45,6 +52,7 @@ export const ArmControl: React.FC<ArmControlProps> = ({
   isArmed = false,
   esp32ArmStatus = "DISCONNECTED",
   activeFault = null,
+  keyboardActions,
   onSendArmCommand,
 }) => {
   // Track live movement state for each actuator ("STOP", "EXTEND", "RETRACT")
@@ -54,11 +62,31 @@ export const ArmControl: React.FC<ArmControlProps> = ({
     a3: "STOP",
   });
 
+  const HOLD_KEEPALIVE_MS = 150;
   const activeActionsRef = useRef(activeActions);
+  const holdTimersRef = useRef<Record<string, ReturnType<typeof setInterval> | null>>({
+    a1: null,
+    a2: null,
+    a3: null,
+  });
 
   useEffect(() => {
     activeActionsRef.current = activeActions;
   }, [activeActions]);
+
+  const clearHoldTimer = useCallback((actuatorId: string) => {
+    const timer = holdTimersRef.current[actuatorId];
+    if (timer) {
+      clearInterval(timer);
+      holdTimersRef.current[actuatorId] = null;
+    }
+  }, []);
+
+  const clearAllHoldTimers = useCallback(() => {
+    for (const key of Object.keys(holdTimersRef.current)) {
+      clearHoldTimer(key);
+    }
+  }, [clearHoldTimer]);
 
   // Send an action for a specific actuator (1.0 = EXTEND, -1.0 = RETRACT, 0.0 = STOP)
   const dispatchAction = useCallback(
@@ -80,12 +108,13 @@ export const ArmControl: React.FC<ArmControlProps> = ({
   // Stop a specific actuator
   const stopActuator = useCallback(
     (actuatorId: string) => {
+      clearHoldTimer(actuatorId);
       if (activeActionsRef.current[actuatorId] !== "STOP") {
         setActiveActions((prev) => ({ ...prev, [actuatorId]: "STOP" }));
         dispatchAction(actuatorId, "STOP");
       }
     },
-    [dispatchAction]
+    [clearHoldTimer, dispatchAction]
   );
 
   // Global stop for all actuators
@@ -96,6 +125,7 @@ export const ArmControl: React.FC<ArmControlProps> = ({
         hadActive = true;
       }
     }
+    clearAllHoldTimers();
     setActiveActions({ a1: "STOP", a2: "STOP", a3: "STOP" });
     if (hadActive || isArmed) {
       if (onSendArmCommand) {
@@ -106,19 +136,29 @@ export const ArmControl: React.FC<ArmControlProps> = ({
         ]);
       }
     }
-  }, [isArmed, onSendArmCommand]);
+  }, [clearAllHoldTimers, isArmed, onSendArmCommand]);
 
-  // Hold-to-run press handler
+  // Hold-to-run press handler — keep-alive every 150ms beats the 800ms ESP32 deadman
   const handleHoldStart = (actuatorId: string, action: "EXTEND" | "RETRACT") => {
     if (!isArmed) return;
     setActiveActions((prev) => ({ ...prev, [actuatorId]: action }));
     dispatchAction(actuatorId, action);
+    clearHoldTimer(actuatorId);
+    holdTimersRef.current[actuatorId] = setInterval(() => {
+      dispatchAction(actuatorId, action);
+    }, HOLD_KEEPALIVE_MS);
   };
 
   // Hold-to-run release handler
   const handleHoldEnd = (actuatorId: string) => {
     stopActuator(actuatorId);
   };
+
+  useEffect(() => {
+    if (!isArmed) {
+      stopAllActuators();
+    }
+  }, [isArmed, stopAllActuators]);
 
   // Safety watchdogs: window blur, tab switch, or disarming must instantly stop all actuators
   useEffect(() => {
@@ -130,8 +170,9 @@ export const ArmControl: React.FC<ArmControlProps> = ({
     return () => {
       window.removeEventListener("blur", handleBlur);
       stopAllActuators();
+      clearAllHoldTimers();
     };
-  }, [stopAllActuators]);
+  }, [clearAllHoldTimers, stopAllActuators]);
 
   const isArmControllerConnected = esp32ArmStatus === "CONNECTED";
 
@@ -203,7 +244,9 @@ export const ArmControl: React.FC<ArmControlProps> = ({
         {/* 3 Independent Actuator Control Panels */}
         <div className="actuators-grid" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
           {ACTUATOR_CONFIGS.map((act) => {
-            const currentAction = activeActions[act.id] || "STOP";
+            const pointerAction = activeActions[act.id] || "STOP";
+            const keyAction = keyboardActions?.[act.id] || "STOP";
+            const currentAction = keyAction !== "STOP" ? keyAction : pointerAction;
             const isExtending = currentAction === "EXTEND";
             const isRetracting = currentAction === "RETRACT";
 
@@ -352,13 +395,14 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                 </div>
 
                 {/* Hold-to-Run Operator Controls */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 90px", gap: "10px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                   {/* EXTEND BUTTON */}
                   <button
                     type="button"
                     disabled={!isArmed}
                     onPointerDown={(e) => {
                       e.preventDefault();
+                      e.currentTarget.setPointerCapture(e.pointerId);
                       handleHoldStart(act.id, "EXTEND");
                     }}
                     onPointerUp={() => handleHoldEnd(act.id)}
@@ -381,10 +425,10 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                       justifyContent: "center",
                       gap: "6px",
                     }}
-                    title="Press and hold to EXTEND actuator (stops on release)"
+                    title={`Hold or press '${act.extendKey}' to EXTEND actuator (stops on release)`}
                   >
                     <span>&#9650;</span>
-                    <span>EXTEND [HOLD]</span>
+                    <span>EXTEND [{act.extendKey}]</span>
                   </button>
 
                   {/* RETRACT BUTTON */}
@@ -393,6 +437,7 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     disabled={!isArmed}
                     onPointerDown={(e) => {
                       e.preventDefault();
+                      e.currentTarget.setPointerCapture(e.pointerId);
                       handleHoldStart(act.id, "RETRACT");
                     }}
                     onPointerUp={() => handleHoldEnd(act.id)}
@@ -415,69 +460,15 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                       justifyContent: "center",
                       gap: "6px",
                     }}
-                    title="Press and hold to RETRACT actuator (stops on release)"
+                    title={`Hold or press '${act.retractKey}' to RETRACT actuator (stops on release)`}
                   >
                     <span>&#9660;</span>
-                    <span>RETRACT [HOLD]</span>
-                  </button>
-
-                  {/* MANUAL STOP BUTTON */}
-                  <button
-                    type="button"
-                    disabled={!isArmed}
-                    onClick={() => stopActuator(act.id)}
-                    className={`control-btn ${!isArmed ? "disabled" : ""}`}
-                    style={{
-                      background: "#201618",
-                      color: "#ff7d7d",
-                      borderColor: "#57262a",
-                      fontSize: "11px",
-                      fontWeight: 700,
-                    }}
-                    title="Immediate STOP for this actuator"
-                  >
-                    STOP
+                    <span>RETRACT [{act.retractKey}]</span>
                   </button>
                 </div>
               </div>
             );
           })}
-        </div>
-
-        {/* Global Emergency Arm Stop Button */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            padding: "12px 16px",
-            background: "var(--bg-surface-elevated)",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: "6px",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-            <span style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-primary)" }}>
-              SAFETY OVERRIDE
-            </span>
-            <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-              Instantly sends zero-command (STOP) across all three actuators.
-            </span>
-          </div>
-
-          <button
-            type="button"
-            disabled={!isArmed}
-            onClick={stopAllActuators}
-            className={`control-btn stop-btn ${!isArmed ? "disabled" : ""}`}
-            style={{
-              padding: "10px 18px",
-              fontSize: "11px",
-              fontWeight: 700,
-            }}
-          >
-            STOP ALL ACTUATORS
-          </button>
         </div>
       </div>
     </div>

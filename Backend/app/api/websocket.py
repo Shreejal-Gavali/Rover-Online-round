@@ -443,19 +443,25 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                     if telemetry_msg:
                         # Update drive & arm controller links if device status or sample is attached
                         devices_dict = data.get("devices")
+                        drive_was_connected = safety_engine.drive_controller_link == LinkStateEnum.CONNECTED
                         if isinstance(devices_dict, dict) and devices_dict.get("esp32_locomotion") is True:
                             safety_engine.record_drive_controller_heartbeat()
-                            logger.info("[BACKEND] Telemetry envelope confirmed ESP32 locomotion controller active")
-                        elif any(s.source == "esp32_locomotion" for s in telemetry_msg.telemetry):
+                            if not drive_was_connected:
+                                logger.info("[BACKEND] Telemetry envelope confirmed ESP32 locomotion controller active")
+                        elif any(s.name == "esp32_locomotion_heartbeat" for s in telemetry_msg.telemetry):
                             safety_engine.record_drive_controller_heartbeat()
-                            logger.info("[BACKEND] Telemetry sample confirmed ESP32 locomotion controller active")
+                            if not drive_was_connected:
+                                logger.info("[BACKEND] Telemetry sample confirmed ESP32 locomotion controller active")
 
+                        arm_was_connected = safety_engine.arm_controller_link == LinkStateEnum.CONNECTED
                         if isinstance(devices_dict, dict) and devices_dict.get("esp32_arm") is True:
                             safety_engine.record_arm_controller_heartbeat()
-                            logger.info("[BACKEND] Telemetry envelope confirmed ESP32 arm controller active")
-                        elif any(s.source == "esp32_arm" for s in telemetry_msg.telemetry):
+                            if not arm_was_connected:
+                                logger.info("[BACKEND] Telemetry envelope confirmed ESP32 arm controller active")
+                        elif any(s.name == "esp32_arm_heartbeat" for s in telemetry_msg.telemetry):
                             safety_engine.record_arm_controller_heartbeat()
-                            logger.info("[BACKEND] Telemetry sample confirmed ESP32 arm controller active")
+                            if not arm_was_connected:
+                                logger.info("[BACKEND] Telemetry sample confirmed ESP32 arm controller active")
 
                         update_res = state_mgr.update_detailed(telemetry_msg)
                         if update_res.get("accepted", 0) > 0:
@@ -540,6 +546,7 @@ async def rover_websocket_endpoint(websocket: WebSocket):
         logger.error(f"Rover WS error: {e}")
         rover_ws_manager.disconnect(websocket)
         safety_engine.set_drive_controller_link(LinkStateEnum.DISCONNECTED)
+        safety_engine.set_arm_controller_link(LinkStateEnum.DISCONNECTED)
         try:
             from app.api.v1_routes import get_active_state_manager
             state_mgr = get_active_state_manager()

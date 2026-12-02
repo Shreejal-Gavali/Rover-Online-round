@@ -438,10 +438,10 @@ export function useConnectionAndLogService(
 
                 const name: string = s.name || "";
 
-                if (name === "esp32_locomotion_heartbeat" || s.source === "esp32_locomotion") {
+                if (name === "esp32_locomotion_heartbeat") {
                   setEsp32LocomotionStatus("CONNECTED");
                 }
-                if (name === "esp32_arm_heartbeat" || s.source === "esp32_arm") {
+                if (name === "esp32_arm_heartbeat") {
                   setEsp32ArmStatus("CONNECTED");
                 }
 

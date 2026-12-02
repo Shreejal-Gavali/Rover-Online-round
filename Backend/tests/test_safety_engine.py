@@ -60,3 +60,28 @@ async def test_safety_engine_watchdog():
         assert "heartbeat timeout" in engine.active_fault.lower()
     finally:
         settings.watchdogs.operator_heartbeat_timeout_ms = None
+
+
+@pytest.mark.anyio
+async def test_arm_controller_heartbeat_and_timeout():
+    engine = SafetyEngine()
+    assert engine.arm_controller_link == LinkStateEnum.DISCONNECTED
+
+    accepted = engine.record_arm_controller_heartbeat(sequence=1)
+    assert accepted is True
+    assert engine.arm_controller_link == LinkStateEnum.CONNECTED
+
+    rejected = engine.record_arm_controller_heartbeat(sequence=1)
+    assert rejected is False
+    assert engine.arm_controller_link == LinkStateEnum.CONNECTED
+
+    accepted_next = engine.record_arm_controller_heartbeat(sequence=2)
+    assert accepted_next is True
+
+    engine._last_arm_controller_heartbeat = time.monotonic() - 4.0
+    await engine.check_watchdogs()
+    assert engine.arm_controller_link == LinkStateEnum.DISCONNECTED
+
+    reaccepted = engine.record_arm_controller_heartbeat(sequence=1)
+    assert reaccepted is True
+    assert engine.arm_controller_link == LinkStateEnum.CONNECTED

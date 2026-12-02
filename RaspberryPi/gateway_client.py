@@ -14,7 +14,7 @@ Role:
   * Software Gateway Health Status
 - Broadcasts non-actuating TelemetryMessage v1.0 every 1.0 second.
 - Handles keepalive PING/PONG and server disconnects with automatic exponential backoff.
-- Enforces strict safety: ZERO actuator commands executed, default-deny safety interlock.
+- Forwards authenticated drive (UDP 4210) and arm (UDP 4211) commands to ESP32 controllers.
 """
 
 import os
@@ -484,6 +484,23 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
 # INCOMING COMMAND DISPATCHER (Windows Backend -> Pi -> ESP32 Locomotion UDP)
 # ==============================================================================
 
+def _udp_ready(transport) -> bool:
+    return transport is not None and not transport.is_closing()
+
+
+async def _send_command_ack(ws, cmd_id: str, state: str, error_code: str | None = None):
+    ack = {
+        "message_type": "command_ack",
+        "cmd_id": cmd_id,
+        "source": "pi5_gateway",
+        "state": state,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if error_code:
+        ack["error_code"] = error_code
+    await ws.send(json.dumps(ack))
+
+
 async def handle_backend_message(
     incoming: dict,
     ws,
@@ -491,6 +508,7 @@ async def handle_backend_message(
     tracker: ESP32HeartbeatTracker | None = None,
     esp32_ip: str = ESP32_EXPECTED_IP,
     esp32_port: int = ESP32_UDP_PORT,
+    arm_transport=None,
 ):
     msg_type = incoming.get("message_type") or incoming.get("type")
     if msg_type == "PING":
@@ -502,7 +520,7 @@ async def handle_backend_message(
         target = incoming.get("target", "unspecified")
         cmd_id = incoming.get("cmd_id", "unknown")
         cmd_type = incoming.get("command_type", "")
-        params = incoming.get("params", {})
+        params = incoming.get("params") or {}
 
         if target in ("drive", "locomotion"):
             intent = params.get("intent", "STOP").upper()
@@ -515,27 +533,35 @@ async def handle_backend_message(
 
             target_ip = tracker.last_sender_ip if (tracker and tracker.last_sender_ip) else esp32_ip
             payload_bytes = intent.encode("utf-8")
-            if transport is not None and not transport.is_closing():
+            if _udp_ready(transport):
                 transport.sendto(payload_bytes, (target_ip, esp32_port))
                 logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{intent}' to {target_ip}:{esp32_port}")
+                await _send_command_ack(ws, cmd_id, "EXECUTED")
             else:
                 logger.warning(f"UDP transport not ready to forward drive command: {intent}")
-
-            ack = {
-                "message_type": "command_ack",
-                "cmd_id": cmd_id,
-                "source": "pi5_gateway",
-                "state": "EXECUTED",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            await ws.send(json.dumps(ack))
+                await _send_command_ack(ws, cmd_id, "REJECTED", "Pi5 UDP locomotion socket not ready")
 
         elif target in ("arm",):
-            targets = incoming.get("targets", [])
+            targets = incoming.get("targets") or params.get("targets") or []
+            if not isinstance(targets, list) or not targets:
+                logger.warning("Arm command missing targets list")
+                await _send_command_ack(ws, cmd_id, "REJECTED", "Arm command missing targets")
+                return
+
             arm_ip = tracker.arm_last_sender_ip if (tracker and tracker.arm_last_sender_ip) else ESP32_ARM_EXPECTED_IP
+            arm_tx = arm_transport if _udp_ready(arm_transport) else transport
+            sent_any = False
             for t in targets:
-                act_id = str(t.get("actuator_id", "")).upper()
-                val = float(t.get("target_value", 0.0))
+                if not isinstance(t, dict):
+                    continue
+                act_id = str(t.get("actuator_id", "")).strip().upper()
+                if not act_id:
+                    continue
+                try:
+                    val = float(t.get("target_value", 0.0))
+                except (TypeError, ValueError):
+                    logger.warning(f"Invalid arm target_value on {act_id}: {t.get('target_value')}")
+                    continue
                 if val > 0.0:
                     cmd_str = f"{act_id}:EXTEND"
                 elif val < 0.0:
@@ -544,21 +570,17 @@ async def handle_backend_message(
                     cmd_str = f"{act_id}:STOP"
 
                 payload_bytes = cmd_str.encode("utf-8")
-                if transport is not None and not transport.is_closing():
-                    # Send arm commands to the Arm ESP32's dedicated UDP port
-                    transport.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
+                if _udp_ready(arm_tx):
+                    arm_tx.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
+                    sent_any = True
                     logger.info(f"[UDP TX -> ESP32-ARM] Forwarded arm command '{cmd_str}' to {arm_ip}:{ESP32_ARM_UDP_PORT}")
                 else:
                     logger.warning(f"UDP transport not ready to forward arm command: {cmd_str}")
 
-            ack = {
-                "message_type": "command_ack",
-                "cmd_id": cmd_id,
-                "source": "pi5_gateway",
-                "state": "EXECUTED",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            await ws.send(json.dumps(ack))
+            if sent_any:
+                await _send_command_ack(ws, cmd_id, "EXECUTED")
+            else:
+                await _send_command_ack(ws, cmd_id, "REJECTED", "Pi5 UDP arm socket not ready")
         else:
             # Non-drive/arm hardware (sensors) remains inhibited
             logger.warning(f"[SAFETY INTERLOCK] Backend attempted command dispatch ({cmd_type} -> {target}). Actuator not attached.")
@@ -573,7 +595,7 @@ async def handle_backend_message(
             await ws.send(json.dumps(rej_ack))
 
 
-async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue):
+async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue, arm_transport=None):
     sequence = 0
 
     async def rx_loop():
@@ -582,7 +604,9 @@ async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_que
                 try:
                     incoming = json.loads(raw_msg)
                     if isinstance(incoming, dict):
-                        await handle_backend_message(incoming, ws, transport, tracker)
+                        await handle_backend_message(
+                            incoming, ws, transport, tracker, arm_transport=arm_transport
+                        )
                 except Exception as err:
                     logger.error(f"Error handling backend message: {err}")
         except (websockets.ConnectionClosed, asyncio.CancelledError):
@@ -629,7 +653,7 @@ async def run_gateway():
     logger.info("Raspberry Pi 5 Gateway Client Starting")
     logger.info(f"Target Backend WebSocket: {ws_url}")
     logger.info("Authentication: Single HTTP Header 'X-Rover-Token'")
-    logger.info("Safety Interlock: Default-Deny Active (Actuator Commands Inhibited)")
+    logger.info("UDP: locomotion :4210 | arm :4211 (commands forwarded when ESP32 is alive)")
     logger.info("=" * 65)
 
     headers = {"X-Rover-Token": ROVER_TOKEN}
@@ -680,7 +704,7 @@ async def run_gateway():
                         logger.warning(f"Did not receive initial handshake greeting: {e}")
 
                     # 2. Run full-duplex session (RX commands + TX telemetry in parallel)
-                    await _gateway_session(ws, transport, tracker, hb_queue)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport)
 
             except TypeError:
                 use_extra_headers = True
@@ -690,7 +714,7 @@ async def run_gateway():
                 async with websockets.connect(ws_url, extra_headers=headers) as ws:
                     logger.info(">>> SUCCESS: Connected to Windows Backend (extra_headers)!")
                     backoff = 1.0
-                    await _gateway_session(ws, transport, tracker, hb_queue)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport)
 
         except (websockets.ConnectionClosed, ConnectionRefusedError, OSError) as e:
             logger.warning(f"Connection unreachable or terminated ({e}). Reconnecting in {backoff:.1f}s...")
