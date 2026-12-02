@@ -144,7 +144,11 @@ export interface ConnectionAndLogServiceState {
   armRover: () => Promise<boolean>;
   disarmRover: () => Promise<boolean>;
   clearFault: () => Promise<boolean>;
-  sendDriveCommand: (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP", throttle?: number) => Promise<boolean>;
+  sendDriveCommand: (
+    intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP",
+    throttle?: number,
+    mix?: { linearThrottle?: number; angularThrottle?: number }
+  ) => Promise<boolean>;
   sendArmCommand: (targets: Array<{ actuator_id: string; target_value: number; unit?: string }>) => Promise<boolean>;
 
   // Timestamped logs
@@ -722,7 +726,28 @@ export function useConnectionAndLogService(
 
   // Command submission actions
   const sendDriveCommand = useCallback(
-    async (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP", throttle = 0.8): Promise<boolean> => {
+    async (
+      intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP",
+      throttle = 0.8,
+      mix?: { linearThrottle?: number; angularThrottle?: number }
+    ): Promise<boolean> => {
+      const linearThrottle =
+        mix?.linearThrottle !== undefined
+          ? mix.linearThrottle
+          : intent === "FORWARD"
+          ? throttle
+          : intent === "REVERSE"
+          ? -throttle
+          : 0.0;
+      const angularThrottle =
+        mix?.angularThrottle !== undefined
+          ? mix.angularThrottle
+          : intent === "LEFT"
+          ? -throttle
+          : intent === "RIGHT"
+          ? throttle
+          : 0.0;
+
       try {
         const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/commands/drive`, {
           method: "POST",
@@ -735,8 +760,9 @@ export function useConnectionAndLogService(
             command_type: "HIGH_LEVEL_DRIVE",
             params: {
               intent,
-              linear_throttle: intent === "FORWARD" ? throttle : intent === "REVERSE" ? -throttle : 0.0,
-              angular_throttle: intent === "LEFT" ? -throttle : intent === "RIGHT" ? throttle : 0.0,
+              linear_throttle: linearThrottle,
+              angular_throttle: angularThrottle,
+              speed_limit_factor: throttle,
             },
           }),
         });

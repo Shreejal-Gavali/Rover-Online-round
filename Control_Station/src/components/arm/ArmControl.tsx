@@ -64,15 +64,20 @@ export const ArmControl: React.FC<ArmControlProps> = ({
 
   const HOLD_KEEPALIVE_MS = 150;
   const activeActionsRef = useRef(activeActions);
+  activeActionsRef.current = activeActions;
+
+  const isArmedRef = useRef(isArmed);
+  isArmedRef.current = isArmed;
+
+  const onSendArmCommandRef = useRef(onSendArmCommand);
+  onSendArmCommandRef.current = onSendArmCommand;
+
+  // Per-actuator keep-alive intervals while button is held (prevents 800ms ESP32 watchdog stop)
   const holdTimersRef = useRef<Record<string, ReturnType<typeof setInterval> | null>>({
     a1: null,
     a2: null,
     a3: null,
   });
-
-  useEffect(() => {
-    activeActionsRef.current = activeActions;
-  }, [activeActions]);
 
   const clearHoldTimer = useCallback((actuatorId: string) => {
     const timer = holdTimersRef.current[actuatorId];
@@ -92,8 +97,8 @@ export const ArmControl: React.FC<ArmControlProps> = ({
   const dispatchAction = useCallback(
     (actuatorId: string, action: ArmAction) => {
       const targetVal = action === "EXTEND" ? 1.0 : action === "RETRACT" ? -1.0 : 0.0;
-      if (onSendArmCommand) {
-        onSendArmCommand([
+      if (onSendArmCommandRef.current) {
+        onSendArmCommandRef.current([
           {
             actuator_id: actuatorId,
             target_value: targetVal,
@@ -102,7 +107,7 @@ export const ArmControl: React.FC<ArmControlProps> = ({
         ]);
       }
     },
-    [onSendArmCommand]
+    []
   );
 
   // Stop a specific actuator
@@ -119,6 +124,7 @@ export const ArmControl: React.FC<ArmControlProps> = ({
 
   // Global stop for all actuators
   const stopAllActuators = useCallback(() => {
+    clearAllHoldTimers();
     let hadActive = false;
     for (const key of Object.keys(activeActionsRef.current)) {
       if (activeActionsRef.current[key] !== "STOP") {
@@ -127,40 +133,67 @@ export const ArmControl: React.FC<ArmControlProps> = ({
     }
     clearAllHoldTimers();
     setActiveActions({ a1: "STOP", a2: "STOP", a3: "STOP" });
-    if (hadActive || isArmed) {
-      if (onSendArmCommand) {
-        onSendArmCommand([
+    if (hadActive || isArmedRef.current) {
+      if (onSendArmCommandRef.current) {
+        onSendArmCommandRef.current([
           { actuator_id: "a1", target_value: 0.0, unit: "action" },
           { actuator_id: "a2", target_value: 0.0, unit: "action" },
           { actuator_id: "a3", target_value: 0.0, unit: "action" },
         ]);
       }
     }
-  }, [clearAllHoldTimers, isArmed, onSendArmCommand]);
+  }, [clearAllHoldTimers]);
 
-  // Hold-to-run press handler — keep-alive every 150ms beats the 800ms ESP32 deadman
-  const handleHoldStart = (actuatorId: string, action: "EXTEND" | "RETRACT") => {
-    if (!isArmed) return;
+  // Hold-to-run press handler with 150ms keep-alive heartbeat
+  const handleHoldStart = (
+    actuatorId: string,
+    action: "EXTEND" | "RETRACT",
+    e?: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (!isArmedRef.current) return;
+    if (e) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Fallback if pointer capture unsupported
+      }
+    }
+    clearHoldTimer(actuatorId);
     setActiveActions((prev) => ({ ...prev, [actuatorId]: action }));
     dispatchAction(actuatorId, action);
-    clearHoldTimer(actuatorId);
+
     holdTimersRef.current[actuatorId] = setInterval(() => {
+      if (!isArmedRef.current) {
+        stopActuator(actuatorId);
+        return;
+      }
       dispatchAction(actuatorId, action);
     }, HOLD_KEEPALIVE_MS);
   };
 
   // Hold-to-run release handler
-  const handleHoldEnd = (actuatorId: string) => {
+  const handleHoldEnd = (actuatorId: string, e?: React.PointerEvent<HTMLButtonElement>) => {
+    if (e) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Fallback
+      }
+    }
     stopActuator(actuatorId);
   };
 
+  // Disarm immediately stops any active hold timers
   useEffect(() => {
     if (!isArmed) {
-      stopAllActuators();
+      clearAllHoldTimers();
+      setActiveActions({ a1: "STOP", a2: "STOP", a3: "STOP" });
     }
-  }, [isArmed, stopAllActuators]);
+  }, [isArmed, clearAllHoldTimers]);
 
-  // Safety watchdogs: window blur, tab switch, or disarming must instantly stop all actuators
+  // Safety watchdogs: window blur or unmount must instantly stop all actuators
   useEffect(() => {
     const handleBlur = () => {
       stopAllActuators();
@@ -402,12 +435,11 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     disabled={!isArmed}
                     onPointerDown={(e) => {
                       e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      handleHoldStart(act.id, "EXTEND");
+                      handleHoldStart(act.id, "EXTEND", e);
                     }}
-                    onPointerUp={() => handleHoldEnd(act.id)}
-                    onPointerLeave={() => handleHoldEnd(act.id)}
-                    onPointerCancel={() => handleHoldEnd(act.id)}
+                    onPointerUp={(e) => handleHoldEnd(act.id, e)}
+                    onPointerLeave={(e) => handleHoldEnd(act.id, e)}
+                    onPointerCancel={(e) => handleHoldEnd(act.id, e)}
                     onContextMenu={(e) => e.preventDefault()}
                     className={`control-btn ${!isArmed ? "disabled" : ""}`}
                     style={{
@@ -437,12 +469,11 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     disabled={!isArmed}
                     onPointerDown={(e) => {
                       e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      handleHoldStart(act.id, "RETRACT");
+                      handleHoldStart(act.id, "RETRACT", e);
                     }}
-                    onPointerUp={() => handleHoldEnd(act.id)}
-                    onPointerLeave={() => handleHoldEnd(act.id)}
-                    onPointerCancel={() => handleHoldEnd(act.id)}
+                    onPointerUp={(e) => handleHoldEnd(act.id, e)}
+                    onPointerLeave={(e) => handleHoldEnd(act.id, e)}
+                    onPointerCancel={(e) => handleHoldEnd(act.id, e)}
                     onContextMenu={(e) => e.preventDefault()}
                     className={`control-btn ${!isArmed ? "disabled" : ""}`}
                     style={{
