@@ -1,10 +1,50 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import type { EventSeverity, EventSource } from "../types/events";
 
+export type DriveIntent = "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP";
+
+export interface DriveMix {
+  linearThrottle: number;
+  angularThrottle: number;
+  label: string;
+}
+
+export function computeSidePowers(
+  intent: DriveIntent,
+  linearThrottle = 0,
+  angularThrottle = 0
+): { left: number; right: number } {
+  if (intent === "STOP" || (Math.abs(linearThrottle) < 0.01 && Math.abs(angularThrottle) < 0.01)) {
+    return { left: 0, right: 0 };
+  }
+  if (Math.abs(linearThrottle) >= 0.05 && Math.abs(angularThrottle) >= 0.05) {
+    const outer = Math.min(1, Math.abs(linearThrottle));
+    const inner = outer * Math.max(0, 1 - Math.min(0.85, Math.abs(angularThrottle)));
+    const sign = linearThrottle >= 0 ? 1 : -1;
+    return angularThrottle < 0
+      ? { left: sign * inner, right: sign * outer }
+      : { left: sign * outer, right: sign * inner };
+  }
+  if (Math.abs(linearThrottle) >= 0.05) {
+    const p = Math.max(-1, Math.min(1, linearThrottle));
+    return { left: p, right: p };
+  }
+  if (Math.abs(angularThrottle) >= 0.05) {
+    const p = Math.min(1, Math.abs(angularThrottle));
+    return angularThrottle < 0 ? { left: 0, right: p } : { left: p, right: 0 };
+  }
+  return { left: 0, right: 0 };
+}
+
 interface UseKeyboardDriveProps {
   isTabActive?: boolean;
   isArmed?: boolean;
-  onDriveIntent?: (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP") => void;
+  speedLimit?: number;
+  onDriveIntent?: (
+    intent: DriveIntent,
+    throttle?: number,
+    mix?: { linearThrottle?: number; angularThrottle?: number }
+  ) => void;
   onLogEvent?: (severity: EventSeverity, source: EventSource, description: string) => void;
 }
 
@@ -20,9 +60,76 @@ function isTextInputElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+export function resolveDriveCommand(
+  keys: DriveKey[],
+  speed: number
+): { intent: DriveIntent; mix: DriveMix } {
+  const hasW = keys.includes("w");
+  const hasS = keys.includes("s");
+  const hasA = keys.includes("a");
+  const hasD = keys.includes("d");
+
+  const linDir = hasW && !hasS ? 1 : hasS && !hasW ? -1 : 0;
+  const angDir = hasD && !hasA ? 1 : hasA && !hasD ? -1 : 0;
+
+  if (linDir > 0 && angDir < 0) {
+    return {
+      intent: "FORWARD",
+      mix: { linearThrottle: speed, angularThrottle: -0.65, label: "GENTLE LEFT (W+A)" },
+    };
+  }
+  if (linDir > 0 && angDir > 0) {
+    return {
+      intent: "FORWARD",
+      mix: { linearThrottle: speed, angularThrottle: 0.65, label: "GENTLE RIGHT (W+D)" },
+    };
+  }
+  if (linDir < 0 && angDir < 0) {
+    return {
+      intent: "REVERSE",
+      mix: { linearThrottle: -speed, angularThrottle: -0.65, label: "REV LEFT (S+A)" },
+    };
+  }
+  if (linDir < 0 && angDir > 0) {
+    return {
+      intent: "REVERSE",
+      mix: { linearThrottle: -speed, angularThrottle: 0.65, label: "REV RIGHT (S+D)" },
+    };
+  }
+  if (linDir > 0) {
+    return {
+      intent: "FORWARD",
+      mix: { linearThrottle: speed, angularThrottle: 0, label: "FORWARD" },
+    };
+  }
+  if (linDir < 0) {
+    return {
+      intent: "REVERSE",
+      mix: { linearThrottle: -speed, angularThrottle: 0, label: "REVERSE" },
+    };
+  }
+  if (angDir < 0) {
+    return {
+      intent: "LEFT",
+      mix: { linearThrottle: 0, angularThrottle: -speed, label: "PIVOT LEFT" },
+    };
+  }
+  if (angDir > 0) {
+    return {
+      intent: "RIGHT",
+      mix: { linearThrottle: 0, angularThrottle: speed, label: "PIVOT RIGHT" },
+    };
+  }
+  return {
+    intent: "STOP",
+    mix: { linearThrottle: 0, angularThrottle: 0, label: "STOP" },
+  };
+}
+
 export function useKeyboardDrive({
   isTabActive = true,
   isArmed = false,
+  speedLimit = 0.8,
   onDriveIntent,
   onLogEvent,
 }: UseKeyboardDriveProps = {}) {
@@ -30,25 +137,20 @@ export function useKeyboardDrive({
   const isArmedRef = useRef(isArmed);
   isArmedRef.current = isArmed;
 
+  const speedLimitRef = useRef(speedLimit);
+  speedLimitRef.current = speedLimit;
+
   const onDriveIntentRef = useRef(onDriveIntent);
   onDriveIntentRef.current = onDriveIntent;
 
   const onLogEventRef = useRef(onLogEvent);
   onLogEventRef.current = onLogEvent;
 
-  const resolveIntent = (keys: DriveKey[]): "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP" => {
-    if (keys.includes("w")) return "FORWARD";
-    if (keys.includes("s")) return "REVERSE";
-    if (keys.includes("a")) return "LEFT";
-    if (keys.includes("d")) return "RIGHT";
-    return "STOP";
-  };
-
   const clearAllKeys = useCallback(() => {
     setActiveKeys((prev) => {
       if (prev.length > 0) {
         if (isArmedRef.current && onDriveIntentRef.current) {
-          onDriveIntentRef.current("STOP");
+          onDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
         }
         return [];
       }
@@ -73,11 +175,16 @@ export function useKeyboardDrive({
         setActiveKeys((prev) => {
           if (prev.includes(key as DriveKey)) return prev;
           const updated = [...prev, key as DriveKey];
-          const intent = resolveIntent(updated);
+          const spd = speedLimitRef.current;
+          const { intent, mix } = resolveDriveCommand(updated, spd);
 
           if (isArmedRef.current && onDriveIntentRef.current) {
-            onDriveIntentRef.current(intent);
-            onLogEventRef.current?.("INFO", "DRIVE_INPUT", `Drive intent: ${intent} [${updated.join(",").toUpperCase()}] (ARMED • TRANSMITTED)`);
+            onDriveIntentRef.current(intent, spd, mix);
+            onLogEventRef.current?.(
+              "INFO",
+              "DRIVE_INPUT",
+              `Drive intent: ${mix.label} [${updated.join("+").toUpperCase()}] @ ${Math.round(spd * 100)}% (ARMED)`
+            );
           } else {
             onLogEventRef.current?.("INFO", "DRIVE_INPUT", `Drive input: '${key.toUpperCase()}' (TRANSMISSION INHIBITED - DISARMED)`);
           }
@@ -94,9 +201,10 @@ export function useKeyboardDrive({
 
         setActiveKeys((prev) => {
           const updated = prev.filter((k) => k !== key);
-          const intent = resolveIntent(updated);
+          const spd = speedLimitRef.current;
+          const { intent, mix } = resolveDriveCommand(updated, spd);
           if (isArmedRef.current && onDriveIntentRef.current) {
-            onDriveIntentRef.current(intent);
+            onDriveIntentRef.current(intent, spd, mix);
           }
           return updated;
         });
@@ -123,20 +231,24 @@ export function useKeyboardDrive({
   // Continuous push-and-hold keep-alive transmission while keys remain held down (every 150ms)
   useEffect(() => {
     if (!isArmed || activeKeys.length === 0) return;
-    const intent = resolveIntent(activeKeys);
-    if (intent === "STOP") return;
 
     const interval = setInterval(() => {
-      if (isArmedRef.current && onDriveIntentRef.current) {
-        onDriveIntentRef.current(intent);
+      const spd = speedLimitRef.current;
+      const { intent, mix } = resolveDriveCommand(activeKeys, spd);
+      if (intent !== "STOP" && isArmedRef.current && onDriveIntentRef.current) {
+        onDriveIntentRef.current(intent, spd, mix);
       }
     }, 150);
 
     return () => clearInterval(interval);
   }, [isArmed, activeKeys]);
 
+  const currentResolved = resolveDriveCommand(activeKeys, speedLimit);
+
   return {
     activeKeys,
+    activeMix: currentResolved.mix,
+    activeIntent: currentResolved.intent,
     clearAllKeys,
   };
 }

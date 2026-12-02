@@ -1,29 +1,45 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import {
+  resolveDriveCommand,
+  type DriveIntent,
+  type DriveMix,
+} from "../../hooks/useKeyboardDrive";
 
 interface WasdIndicatorProps {
   activeKeys: string[];
+  activeMix?: DriveMix;
   isArmed?: boolean;
-  onSendDriveIntent?: (intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP") => void;
+  speedLimit?: number;
+  onSendDriveIntent?: (
+    intent: DriveIntent,
+    throttle?: number,
+    mix?: { linearThrottle?: number; angularThrottle?: number }
+  ) => void;
+  onHoldMixChange?: (mix: DriveMix | null) => void;
 }
 
 export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   activeKeys,
+  activeMix,
   isArmed = false,
+  speedLimit = 0.8,
   onSendDriveIntent,
+  onHoldMixChange,
 }) => {
   const [heldKey, setHeldKey] = useState<string | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const isArmedRef = useRef(isArmed);
   isArmedRef.current = isArmed;
+
+  const speedLimitRef = useRef(speedLimit);
+  speedLimitRef.current = speedLimit;
+
   const onSendDriveIntentRef = useRef(onSendDriveIntent);
   onSendDriveIntentRef.current = onSendDriveIntent;
 
-  const keyToIntent: Record<string, "FORWARD" | "REVERSE" | "LEFT" | "RIGHT"> = {
-    w: "FORWARD",
-    s: "REVERSE",
-    a: "LEFT",
-    d: "RIGHT",
-  };
+  const onHoldMixChangeRef = useRef(onHoldMixChange);
+  onHoldMixChangeRef.current = onHoldMixChange;
 
   const stopDriving = useCallback(() => {
     if (holdTimerRef.current) {
@@ -31,29 +47,32 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
       holdTimerRef.current = null;
     }
     if (isArmedRef.current && onSendDriveIntentRef.current) {
-      onSendDriveIntentRef.current("STOP");
+      onSendDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
     }
     setHeldKey(null);
+    onHoldMixChangeRef.current?.(null);
   }, []);
 
-  const startDriving = useCallback(
-    (key: "w" | "a" | "s" | "d") => {
-      if (!isArmedRef.current || !onSendDriveIntentRef.current) return;
-      setHeldKey(key);
+  const startDriving = useCallback((key: "w" | "a" | "s" | "d") => {
+    if (!isArmedRef.current || !onSendDriveIntentRef.current) return;
+    setHeldKey(key);
 
-      const intent = keyToIntent[key];
-      onSendDriveIntentRef.current(intent);
+    const dispatchNow = () => {
+      const spd = speedLimitRef.current;
+      const { intent, mix } = resolveDriveCommand([key], spd);
+      onHoldMixChangeRef.current?.(mix);
+      onSendDriveIntentRef.current?.(intent, spd, mix);
+    };
 
-      // Continuous keep-alive heartbeat while held (every 150ms)
-      if (holdTimerRef.current) clearInterval(holdTimerRef.current);
-      holdTimerRef.current = setInterval(() => {
-        if (isArmedRef.current && onSendDriveIntentRef.current) {
-          onSendDriveIntentRef.current(intent);
-        }
-      }, 150);
-    },
-    []
-  );
+    dispatchNow();
+
+    if (holdTimerRef.current) clearInterval(holdTimerRef.current);
+    holdTimerRef.current = setInterval(() => {
+      if (isArmedRef.current && onSendDriveIntentRef.current) {
+        dispatchNow();
+      }
+    }, 150);
+  }, []);
 
   const handlePointerDown = (key: "w" | "a" | "s" | "d", e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -79,6 +98,12 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   };
 
   useEffect(() => {
+    if (!isArmed && heldKey) {
+      stopDriving();
+    }
+  }, [isArmed, heldKey, stopDriving]);
+
+  useEffect(() => {
     return () => {
       if (holdTimerRef.current) clearInterval(holdTimerRef.current);
     };
@@ -86,8 +111,11 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
 
   const isKeyActive = (key: string) => activeKeys.includes(key) || heldKey === key;
 
-  const currentActive = heldKey || (activeKeys.length > 0 ? activeKeys[0] : null);
-  const activeIntent = currentActive ? keyToIntent[currentActive] : null;
+  const currentLabel = heldKey
+    ? resolveDriveCommand([heldKey as "w" | "a" | "s" | "d"], speedLimit).mix.label
+    : activeKeys.length > 0
+    ? activeMix?.label || activeKeys.map((k) => k.toUpperCase()).join("+")
+    : null;
 
   return (
     <div className="wasd-indicator-panel">
@@ -121,7 +149,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
             onContextMenu={(e) => e.preventDefault()}
             style={{ userSelect: "none", touchAction: "none" }}
             className={`wasd-key ${isKeyActive("w") ? "active" : ""} ${!isArmed ? "disabled" : ""}`}
-            title={isArmed ? "Click & hold to drive FORWARD (or press 'W' key)" : "Arm rover to enable"}
+            title={isArmed ? "Hold W (or W+A / W+D for gentle turns)" : "Arm rover to enable"}
           >
             <span className="key-char">W</span>
             <span className="key-direction">FWD</span>
@@ -139,7 +167,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
             onContextMenu={(e) => e.preventDefault()}
             style={{ userSelect: "none", touchAction: "none" }}
             className={`wasd-key ${isKeyActive("a") ? "active" : ""} ${!isArmed ? "disabled" : ""}`}
-            title={isArmed ? "Click & hold to steer LEFT (or press 'A' key)" : "Arm rover to enable"}
+            title={isArmed ? "Hold A to Pivot Left (Left=STOP, Right=FWD)" : "Arm rover to enable"}
           >
             <span className="key-char">A</span>
             <span className="key-direction">LEFT</span>
@@ -154,7 +182,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
             onContextMenu={(e) => e.preventDefault()}
             style={{ userSelect: "none", touchAction: "none" }}
             className={`wasd-key ${isKeyActive("s") ? "active" : ""} ${!isArmed ? "disabled" : ""}`}
-            title={isArmed ? "Click & hold to drive REVERSE (or press 'S' key)" : "Arm rover to enable"}
+            title={isArmed ? "Hold S to Drive Reverse" : "Arm rover to enable"}
           >
             <span className="key-char">S</span>
             <span className="key-direction">REV</span>
@@ -169,7 +197,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
             onContextMenu={(e) => e.preventDefault()}
             style={{ userSelect: "none", touchAction: "none" }}
             className={`wasd-key ${isKeyActive("d") ? "active" : ""} ${!isArmed ? "disabled" : ""}`}
-            title={isArmed ? "Click & hold to steer RIGHT (or press 'D' key)" : "Arm rover to enable"}
+            title={isArmed ? "Hold D to Pivot Right (Left=FWD, Right=STOP)" : "Arm rover to enable"}
           >
             <span className="key-char">D</span>
             <span className="key-direction">RIGHT</span>
@@ -181,12 +209,12 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
         <div className="status-item">
           <span className="label">COMMAND STATE:</span>
           {isArmed ? (
-            activeIntent ? (
+            currentLabel ? (
               <strong style={{ color: "#3fb950" }}>
-                ACTIVE • TRANSMITTING ({activeIntent})
+                ACTIVE • {currentLabel}
               </strong>
             ) : (
-              <strong style={{ color: "#58a6ff" }}>ARMED (HOLD WASD TO DRIVE)</strong>
+              <strong style={{ color: "#58a6ff" }}>ARMED (HOLD WASD OR W+A / W+D)</strong>
             )
           ) : (
             <strong className="text-disabled">INHIBITED (DISARMED)</strong>
@@ -194,9 +222,11 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
         </div>
         <div className="status-item">
           <span className="label">ACTIVE KEYS:</span>
-          <strong className="font-mono" style={{ color: currentActive ? "#3fb950" : "inherit" }}>
-            {currentActive
-              ? (heldKey ? `[MOUSE] ${heldKey.toUpperCase()}` : activeKeys.map((k) => k.toUpperCase()).join(" + "))
+          <strong className="font-mono" style={{ color: currentLabel ? "#3fb950" : "inherit" }}>
+            {heldKey
+              ? `[MOUSE] ${heldKey.toUpperCase()}`
+              : activeKeys.length > 0
+              ? activeKeys.map((k) => k.toUpperCase()).join(" + ")
               : "NONE (IDLE)"}
           </strong>
         </div>

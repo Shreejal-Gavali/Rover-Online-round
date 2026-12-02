@@ -1,6 +1,7 @@
 import "./App.css";
 import { useConnectionAndLogService } from "./services/rovertelemetry";
 import { useKeyboardDrive } from "./hooks/useKeyboardDrive";
+import { useState } from "react";
 import { Header } from "./components/common/Header";
 import { StatusBadge } from "./components/common/StatusBadge";
 import { LocomotionControl } from "./components/driving/LocomotionControl";
@@ -36,10 +37,12 @@ function App() {
   } = useConnectionAndLogService();
 
   const isArmed = armingState === "ARMED";
+  const [driveSpeed, setDriveSpeed] = useState(0.8);
 
-  const { activeKeys } = useKeyboardDrive({
+  const { activeKeys, activeMix } = useKeyboardDrive({
     isTabActive: true,
     isArmed,
+    speedLimit: driveSpeed,
     onDriveIntent: sendDriveCommand,
     onLogEvent: addEvent,
   });
@@ -82,7 +85,10 @@ function App() {
                 label={esp32LocomotionStatus === "CONNECTED" ? "CONNECTED" : "NOT CONNECTED"}
               />
             </div>
-            <span className="connectivity-card-detail">6 Drive Motors &bull; Hardware Not Attached</span>
+            <span className="connectivity-card-detail">
+              6 Drive Motors (3 Left / 3 Right) &bull;{" "}
+              {esp32LocomotionStatus === "CONNECTED" ? "UDP:4210 Active" : "Waiting for Heartbeat"}
+            </span>
           </div>
 
           {/* Card 3: ESP32 Arm */}
@@ -127,7 +133,11 @@ function App() {
       <main className="workspaces-container">
         <LocomotionControl
           activeKeys={activeKeys}
+          activeMix={activeMix}
           isArmed={isArmed}
+          esp32LocomotionStatus={esp32LocomotionStatus}
+          speedLimit={driveSpeed}
+          onChangeSpeedLimit={setDriveSpeed}
           wheelRpms={wheelRpms}
           wheelEncoders={wheelEncoders}
           wheelStates={wheelStates}

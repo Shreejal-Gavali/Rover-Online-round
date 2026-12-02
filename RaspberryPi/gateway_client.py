@@ -42,11 +42,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("pi5_gateway")
 
-# Default network configuration (overridable via environment variables)
-# Windows Laptop Wi-Fi / Hotspot IP is 10.42.0.27 (Pi hotspot gateway: 10.42.0.1)
-BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST", "10.42.0.27")
-BACKEND_PORT = int(os.getenv("ROVER_BACKEND_PORT", "8000"))
-ROVER_TOKEN = os.getenv("ROVER_AUTH_TOKEN", "dev-rover-gateway-secret-2026")
+# Default network configuration (overridable via ROVER_BACKEND_HOST or BACKEND_HOST env var)
+BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST") or os.getenv("BACKEND_HOST") or "10.42.0.136"
+BACKEND_PORT = int(os.getenv("ROVER_BACKEND_PORT") or os.getenv("BACKEND_PORT") or "8000")
+ROVER_TOKEN = os.getenv("ROVER_AUTH_TOKEN") or os.getenv("ROVER_TOKEN") or "dev-rover-gateway-secret-2026"
 TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "1.0"))
 
 # ESP32 Locomotion UDP Configuration
@@ -99,8 +98,8 @@ class ESP32HeartbeatTracker:
         is_valid_sender = (
             sender_ip == self.allowed_ip
             or sender_ip == "127.0.0.1"
-            or sender_ip.startswith("10.42.0.")
-            or sender_ip.startswith("192.168.")
+            or (self.allowed_ip.startswith("10.42.0.") and sender_ip.startswith("10.42.0."))
+            or (self.allowed_ip.startswith("192.168.") and sender_ip.startswith("192.168."))
         )
         if not is_valid_sender:
             logger.warning(f"Rejected UDP heartbeat from unauthorized sender IP: {sender_ip}")
@@ -491,6 +490,7 @@ async def handle_backend_message(
     tracker: ESP32HeartbeatTracker | None = None,
     esp32_ip: str = ESP32_EXPECTED_IP,
     esp32_port: int = ESP32_UDP_PORT,
+    arm_transport=None,
 ):
     msg_type = incoming.get("message_type") or incoming.get("type")
     if msg_type == "PING":
@@ -505,21 +505,49 @@ async def handle_backend_message(
         params = incoming.get("params", {})
 
         if target in ("drive", "locomotion"):
-            intent = params.get("intent", "STOP").upper()
-            if intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT", "STOP"):
-                if "W" in intent: intent = "FORWARD"
-                elif "S" in intent: intent = "REVERSE"
-                elif "A" in intent: intent = "LEFT"
-                elif "D" in intent: intent = "RIGHT"
-                else: intent = "STOP"
+            intent = str(params.get("intent", "STOP")).upper()
+            lin = float(params.get("linear_throttle", 0.0) or 0.0)
+            ang = float(params.get("angular_throttle", 0.0) or 0.0)
+
+            if intent == "STOP" or (abs(lin) < 0.01 and abs(ang) < 0.01 and intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT")):
+                udp_cmd = "STOP"
+            elif abs(lin) >= 0.05 and abs(ang) >= 0.05:
+                # Gentle turn: outer side fast, inner side slow (proportional to angular_throttle)
+                outer_pwm = int(round(min(1.0, abs(lin)) * 255))
+                inner_ratio = max(0.0, 1.0 - min(0.85, abs(ang)))
+                inner_pwm = int(round(outer_pwm * inner_ratio))
+                sign = 1 if lin >= 0 else -1
+                if ang < 0:
+                    left_pwm, right_pwm = sign * inner_pwm, sign * outer_pwm
+                else:
+                    left_pwm, right_pwm = sign * outer_pwm, sign * inner_pwm
+                udp_cmd = f"DRIVE:{left_pwm}:{right_pwm}"
+            elif abs(lin) >= 0.05:
+                pwm = int(round(max(-1.0, min(1.0, lin)) * 255))
+                udp_cmd = f"DRIVE:{pwm}:{pwm}"
+            elif abs(ang) >= 0.05:
+                # Pivot turn: inner side stops (0), outer side runs forward
+                pwm = int(round(min(1.0, abs(ang)) * 255))
+                if ang < 0:
+                    udp_cmd = f"DRIVE:0:{pwm}"
+                else:
+                    udp_cmd = f"DRIVE:{pwm}:0"
+            else:
+                if intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT", "STOP"):
+                    if "W" in intent: intent = "FORWARD"
+                    elif "S" in intent: intent = "REVERSE"
+                    elif "A" in intent: intent = "LEFT"
+                    elif "D" in intent: intent = "RIGHT"
+                    else: intent = "STOP"
+                udp_cmd = intent
 
             target_ip = tracker.last_sender_ip if (tracker and tracker.last_sender_ip) else esp32_ip
-            payload_bytes = intent.encode("utf-8")
+            payload_bytes = udp_cmd.encode("utf-8")
             if transport is not None and not transport.is_closing():
                 transport.sendto(payload_bytes, (target_ip, esp32_port))
-                logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{intent}' to {target_ip}:{esp32_port}")
+                logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{udp_cmd}' to {target_ip}:{esp32_port}")
             else:
-                logger.warning(f"UDP transport not ready to forward drive command: {intent}")
+                logger.warning(f"UDP transport not ready to forward drive command: {udp_cmd}")
 
             ack = {
                 "message_type": "command_ack",
@@ -544,9 +572,10 @@ async def handle_backend_message(
                     cmd_str = f"{act_id}:STOP"
 
                 payload_bytes = cmd_str.encode("utf-8")
-                if transport is not None and not transport.is_closing():
+                tx_sock = arm_transport if (arm_transport is not None and not arm_transport.is_closing()) else transport
+                if tx_sock is not None and not tx_sock.is_closing():
                     # Send arm commands to the Arm ESP32's dedicated UDP port
-                    transport.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
+                    tx_sock.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
                     logger.info(f"[UDP TX -> ESP32-ARM] Forwarded arm command '{cmd_str}' to {arm_ip}:{ESP32_ARM_UDP_PORT}")
                 else:
                     logger.warning(f"UDP transport not ready to forward arm command: {cmd_str}")
@@ -573,7 +602,7 @@ async def handle_backend_message(
             await ws.send(json.dumps(rej_ack))
 
 
-async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue):
+async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue, arm_transport=None):
     sequence = 0
 
     async def rx_loop():
@@ -582,7 +611,7 @@ async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_que
                 try:
                     incoming = json.loads(raw_msg)
                     if isinstance(incoming, dict):
-                        await handle_backend_message(incoming, ws, transport, tracker)
+                        await handle_backend_message(incoming, ws, transport, tracker, arm_transport=arm_transport)
                 except Exception as err:
                     logger.error(f"Error handling backend message: {err}")
         except (websockets.ConnectionClosed, asyncio.CancelledError):
@@ -680,7 +709,7 @@ async def run_gateway():
                         logger.warning(f"Did not receive initial handshake greeting: {e}")
 
                     # 2. Run full-duplex session (RX commands + TX telemetry in parallel)
-                    await _gateway_session(ws, transport, tracker, hb_queue)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport)
 
             except TypeError:
                 use_extra_headers = True
@@ -690,7 +719,7 @@ async def run_gateway():
                 async with websockets.connect(ws_url, extra_headers=headers) as ws:
                     logger.info(">>> SUCCESS: Connected to Windows Backend (extra_headers)!")
                     backoff = 1.0
-                    await _gateway_session(ws, transport, tracker, hb_queue)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport)
 
         except (websockets.ConnectionClosed, ConnectionRefusedError, OSError) as e:
             logger.warning(f"Connection unreachable or terminated ({e}). Reconnecting in {backoff:.1f}s...")

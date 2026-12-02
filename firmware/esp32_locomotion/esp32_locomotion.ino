@@ -2,34 +2,57 @@
 #include <WiFiUdp.h>
 
 // ==============================================================================
-// ROVER 2-MOTOR LOCOMOTION TEST FIRMWARE (ESP32)
-// Hardware: 2-Channel DC Motor Driver (PWM + DIR)
-// Driver 1 (Left Side):  PWM1 = GPIO 27, DIR1 = GPIO 14
-// Driver 2 (Right Side): PWM2 = GPIO 25, DIR2 = GPIO 26
+// ROVER 6-MOTOR LOCOMOTION CONTROLLER FIRMWARE (ESP32)
+// Supports 3x Dual-Channel DC Motor Drivers (PWM + DIR per channel):
+//   Driver 1 (Front Axle):  FL -> PWM=GPIO 27, DIR=GPIO 14 | FR -> PWM=GPIO 25, DIR=GPIO 26
+//   Driver 2 (Middle Axle): ML -> PWM=GPIO 33, DIR=GPIO 32 | MR -> PWM=GPIO 18, DIR=GPIO 19
+//   Driver 3 (Rear Axle):   RL -> PWM=GPIO 23, DIR=GPIO 22 | RR -> PWM=GPIO 21, DIR=GPIO 13
+//
+// Steering Logic:
+//   - FORWARD (W):     All 6 motors forward at target speed
+//   - REVERSE (S):     All 6 motors reverse at target speed
+//   - PIVOT LEFT (A):  Left 3 motors STOP, Right 3 motors run FORWARD
+//   - PIVOT RIGHT (D): Right 3 motors STOP, Left 3 motors run FORWARD
+//   - GENTLE LEFT:     Left 3 motors run SLOW (~35%), Right 3 motors run FAST (100%)
+//   - GENTLE RIGHT:    Right 3 motors run SLOW (~35%), Left 3 motors run FAST (100%)
 // ==============================================================================
 
-// --- GPIO Pin Definitions ---
-const int PIN_PWM_LEFT   = 27;  // Driver 1 PWM (Left Motor)
-const int PIN_DIR_LEFT   = 14;  // Driver 1 DIR (Left Motor)
+// --- Left Side GPIO Pin Definitions (3 Motors: FL, ML, RL) ---
+const int PIN_PWM_FL = 27;  // Front-Left PWM  (Driver 1 Ch1 - ANG1)
+const int PIN_DIR_FL = 14;  // Front-Left DIR  (Driver 1 Ch1 - DIR1)
 
-const int PIN_PWM_RIGHT  = 25;  // Driver 2 PWM (Right Motor)
-const int PIN_DIR_RIGHT  = 26;  // Driver 2 DIR (Right Motor)
+const int PIN_PWM_ML = 33;  // Middle-Left PWM (Driver 2 Ch1 - ANG1)
+const int PIN_DIR_ML = 32;  // Middle-Left DIR (Driver 2 Ch1 - DIR1)
 
-// --- Direction Polarity ---
-// Note: If a motor spins backwards relative to the rover's front,
-// either swap HIGH/LOW below or swap the wires on M1A/M1B / M2A/M2B.
-const bool DIR_LEFT_FWD  = HIGH;
-const bool DIR_LEFT_REV  = LOW;
+const int PIN_PWM_RL = 23;  // Rear-Left PWM   (Driver 3 Ch1 - ANG1)
+const int PIN_DIR_RL = 22;  // Rear-Left DIR   (Driver 3 Ch1 - DIR1)
 
-const bool DIR_RIGHT_FWD = HIGH;
-const bool DIR_RIGHT_REV = LOW;
+// --- Right Side GPIO Pin Definitions (3 Motors: FR, MR, RR) ---
+const int PIN_PWM_FR = 25;  // Front-Right PWM  (Driver 1 Ch2 - ANG2)
+const int PIN_DIR_FR = 26;  // Front-Right DIR  (Driver 1 Ch2 - DIR2)
 
-// --- Speed Settings (0 - 255) ---
-const int SPEED_NORMAL     = 200; // Normal cruising speed (~78% power)
-const int SPEED_TURN_FAST  = 200; // Outer wheel speed when turning
-const int SPEED_TURN_SLOW  = 0;   // Inner wheel speed when turning (0 = pivot stop)
+const int PIN_PWM_MR = 18;  // Middle-Right PWM (Driver 2 Ch2 - ANG2)
+const int PIN_DIR_MR = 19;  // Middle-Right DIR (Driver 2 Ch2 - DIR2)
 
-// --- Network Configuration ---
+const int PIN_PWM_RR = 21;  // Rear-Right PWM   (Driver 3 Ch2 - ANG2)
+const int PIN_DIR_RR = 13;  // Rear-Right DIR   (Driver 3 Ch2 - DIR2)
+
+// --- Individual Wheel Direction Polarity ---
+// If any individual wheel spins backwards when driving FORWARD, flip HIGH/LOW for that wheel below.
+const bool DIR_FL_FWD = HIGH;  const bool DIR_FL_REV = LOW;
+const bool DIR_ML_FWD = HIGH;  const bool DIR_ML_REV = LOW;
+const bool DIR_RL_FWD = HIGH;  const bool DIR_RL_REV = LOW;
+
+const bool DIR_FR_FWD = HIGH;  const bool DIR_FR_REV = LOW;
+const bool DIR_MR_FWD = HIGH;  const bool DIR_MR_REV = LOW;
+const bool DIR_RR_FWD = HIGH;  const bool DIR_RR_REV = LOW;
+
+// --- Default Speed Settings (0 - 255) for legacy discrete commands ---
+const int SPEED_NORMAL    = 200; // ~78% power
+const int SPEED_TURN_FAST = 200; // Outer side speed on turn
+const int SPEED_TURN_SLOW = 75;  // Inner side slow speed for gentle turns (~30%)
+
+// --- Network Configuration (Pi 5 Hotspot: 10.42.0.1) ---
 const char* WIFI_SSID     = "Rover-Control";
 const char* WIFI_PASSWORD = "RoverSpaceclub";
 
@@ -50,7 +73,9 @@ unsigned long lastCommandTime   = 0;
 unsigned long lastWifiLogTime   = 0;
 unsigned long heartbeatSequence = 0;
 
-bool motorsStopped = true;
+bool motorsStopped  = true;
+int  currentLeftPwm  = 0; // Signed PWM (-255..255)
+int  currentRightPwm = 0; // Signed PWM (-255..255)
 
 // Onboard Status LED (GPIO 2 on standard ESP32 boards)
 #ifndef LED_BUILTIN
@@ -58,63 +83,123 @@ bool motorsStopped = true;
 #endif
 
 // ==============================================================================
-// MOTOR CONTROL PRIMITIVES
+// 6-MOTOR CONTROL PRIMITIVES
 // ==============================================================================
 
-void setLeftMotor(int speed, bool dir) {
-  digitalWrite(PIN_DIR_LEFT, dir);
-  analogWrite(PIN_PWM_LEFT, constrain(speed, 0, 255));
+void setMotorChannel(int pwmPin, int dirPin, int speed, bool dir) {
+  digitalWrite(dirPin, dir);
+  analogWrite(pwmPin, constrain(speed, 0, 255));
 }
 
-void setRightMotor(int speed, bool dir) {
-  digitalWrite(PIN_DIR_RIGHT, dir);
-  analogWrite(PIN_PWM_RIGHT, constrain(speed, 0, 255));
+void setLeftSide(int signedPwm) {
+  signedPwm = constrain(signedPwm, -255, 255);
+  currentLeftPwm = signedPwm;
+
+  if (signedPwm == 0) {
+    setMotorChannel(PIN_PWM_FL, PIN_DIR_FL, 0, LOW);
+    setMotorChannel(PIN_PWM_ML, PIN_DIR_ML, 0, LOW);
+    setMotorChannel(PIN_PWM_RL, PIN_DIR_RL, 0, LOW);
+  } else if (signedPwm > 0) {
+    setMotorChannel(PIN_PWM_FL, PIN_DIR_FL, signedPwm, DIR_FL_FWD);
+    setMotorChannel(PIN_PWM_ML, PIN_DIR_ML, signedPwm, DIR_ML_FWD);
+    setMotorChannel(PIN_PWM_RL, PIN_DIR_RL, signedPwm, DIR_RL_FWD);
+  } else {
+    int spd = -signedPwm;
+    setMotorChannel(PIN_PWM_FL, PIN_DIR_FL, spd, DIR_FL_REV);
+    setMotorChannel(PIN_PWM_ML, PIN_DIR_ML, spd, DIR_ML_REV);
+    setMotorChannel(PIN_PWM_RL, PIN_DIR_RL, spd, DIR_RL_REV);
+  }
+}
+
+void setRightSide(int signedPwm) {
+  signedPwm = constrain(signedPwm, -255, 255);
+  currentRightPwm = signedPwm;
+
+  if (signedPwm == 0) {
+    setMotorChannel(PIN_PWM_FR, PIN_DIR_FR, 0, LOW);
+    setMotorChannel(PIN_PWM_MR, PIN_DIR_MR, 0, LOW);
+    setMotorChannel(PIN_PWM_RR, PIN_DIR_RR, 0, LOW);
+  } else if (signedPwm > 0) {
+    setMotorChannel(PIN_PWM_FR, PIN_DIR_FR, signedPwm, DIR_FR_FWD);
+    setMotorChannel(PIN_PWM_MR, PIN_DIR_MR, signedPwm, DIR_MR_FWD);
+    setMotorChannel(PIN_PWM_RR, PIN_DIR_RR, signedPwm, DIR_RR_FWD);
+  } else {
+    int spd = -signedPwm;
+    setMotorChannel(PIN_PWM_FR, PIN_DIR_FR, spd, DIR_FR_REV);
+    setMotorChannel(PIN_PWM_MR, PIN_DIR_MR, spd, DIR_MR_REV);
+    setMotorChannel(PIN_PWM_RR, PIN_DIR_RR, spd, DIR_RR_REV);
+  }
+}
+
+void driveAllMotors(int leftSignedPwm, int rightSignedPwm) {
+  setLeftSide(leftSignedPwm);
+  setRightSide(rightSignedPwm);
+  motorsStopped = (currentLeftPwm == 0 && currentRightPwm == 0);
 }
 
 void stopAllMotors() {
-  analogWrite(PIN_PWM_LEFT, 0);
-  analogWrite(PIN_PWM_RIGHT, 0);
-  digitalWrite(PIN_DIR_LEFT, LOW);
-  digitalWrite(PIN_DIR_RIGHT, LOW);
-  motorsStopped = true;
+  driveAllMotors(0, 0);
 }
 
-// Drive Execution: W, A, S, D
-void executeDriveCommand(const char* cmd) {
+// Drive Command Execution: supports "DRIVE:<left>:<right>" and discrete W/A/S/D/STOP
+void executeDriveCommand(const char* rawCmd) {
+  String cmd(rawCmd);
+  cmd.trim();
+  cmd.toUpperCase();
+  if (cmd.length() == 0) return;
+
   lastCommandTime = millis();
 
-  if (strcmp(cmd, "FORWARD") == 0 || strcmp(cmd, "W") == 0) {
-    setLeftMotor(SPEED_NORMAL, DIR_LEFT_FWD);
-    setRightMotor(SPEED_NORMAL, DIR_RIGHT_FWD);
-    motorsStopped = false;
-    Serial.println("[DRIVE] FORWARD (Left=FWD, Right=FWD)");
+  // Proportional / differential command from Pi Gateway: "DRIVE:<left_pwm>:<right_pwm>"
+  if (cmd.startsWith("DRIVE:")) {
+    int firstColon = cmd.indexOf(':');
+    int secondColon = cmd.indexOf(':', firstColon + 1);
+    if (secondColon > firstColon) {
+      int leftPwm = cmd.substring(firstColon + 1, secondColon).toInt();
+      int rightPwm = cmd.substring(secondColon + 1).toInt();
+      driveAllMotors(leftPwm, rightPwm);
+      Serial.print("[DRIVE 6M] L=");
+      Serial.print(currentLeftPwm);
+      Serial.print(" | R=");
+      Serial.println(currentRightPwm);
+      return;
+    }
   }
-  else if (strcmp(cmd, "REVERSE") == 0 || strcmp(cmd, "BACKWARD") == 0 || strcmp(cmd, "S") == 0) {
-    setLeftMotor(SPEED_NORMAL, DIR_LEFT_REV);
-    setRightMotor(SPEED_NORMAL, DIR_RIGHT_REV);
-    motorsStopped = false;
-    Serial.println("[DRIVE] REVERSE (Left=REV, Right=REV)");
+
+  if (cmd == "FORWARD" || cmd == "W") {
+    driveAllMotors(SPEED_NORMAL, SPEED_NORMAL);
+    Serial.println("[DRIVE 6M] FORWARD (L=FWD, R=FWD)");
   }
-  else if (strcmp(cmd, "LEFT") == 0 || strcmp(cmd, "A") == 0) {
-    // User logic: Left stops, Right runs fast
-    setLeftMotor(SPEED_TURN_SLOW, DIR_LEFT_FWD);
-    setRightMotor(SPEED_TURN_FAST, DIR_RIGHT_FWD);
-    motorsStopped = false;
-    Serial.println("[DRIVE] TURN LEFT (Left=STOP, Right=RUN)");
+  else if (cmd == "REVERSE" || cmd == "BACKWARD" || cmd == "S") {
+    driveAllMotors(-SPEED_NORMAL, -SPEED_NORMAL);
+    Serial.println("[DRIVE 6M] REVERSE (L=REV, R=REV)");
   }
-  else if (strcmp(cmd, "RIGHT") == 0 || strcmp(cmd, "D") == 0) {
-    // User logic: Right stops, Left runs fast
-    setLeftMotor(SPEED_TURN_FAST, DIR_LEFT_FWD);
-    setRightMotor(SPEED_TURN_SLOW, DIR_RIGHT_FWD);
-    motorsStopped = false;
-    Serial.println("[DRIVE] TURN RIGHT (Left=RUN, Right=STOP)");
+  else if (cmd == "LEFT" || cmd == "A") {
+    // Pivot Left: Left 3 motors STOP, Right 3 motors RUN
+    driveAllMotors(0, SPEED_TURN_FAST);
+    Serial.println("[DRIVE 6M] PIVOT LEFT (L=0, R=FWD)");
   }
-  else if (strcmp(cmd, "STOP") == 0 || strcmp(cmd, " ") == 0 || strlen(cmd) == 0) {
+  else if (cmd == "RIGHT" || cmd == "D") {
+    // Pivot Right: Right 3 motors STOP, Left 3 motors RUN
+    driveAllMotors(SPEED_TURN_FAST, 0);
+    Serial.println("[DRIVE 6M] PIVOT RIGHT (L=FWD, R=0)");
+  }
+  else if (cmd == "GENTLE_LEFT" || cmd == "WA") {
+    // Gentle Left: Left 3 motors SLOW, Right 3 motors FAST
+    driveAllMotors(SPEED_TURN_SLOW, SPEED_TURN_FAST);
+    Serial.println("[DRIVE 6M] GENTLE LEFT (L=SLOW, R=FAST)");
+  }
+  else if (cmd == "GENTLE_RIGHT" || cmd == "WD") {
+    // Gentle Right: Left 3 motors FAST, Right 3 motors SLOW
+    driveAllMotors(SPEED_TURN_FAST, SPEED_TURN_SLOW);
+    Serial.println("[DRIVE 6M] GENTLE RIGHT (L=FAST, R=SLOW)");
+  }
+  else if (cmd == "STOP") {
     stopAllMotors();
-    Serial.println("[DRIVE] STOP");
+    Serial.println("[DRIVE 6M] STOP");
   }
   else {
-    Serial.print("[DRIVE] Unknown command received: ");
+    Serial.print("[DRIVE 6M] Unknown command received: ");
     Serial.println(cmd);
   }
 }
@@ -134,7 +219,7 @@ void checkWiFiConnection() {
     return;
   }
 
-  // Visual indication: LED off when disconnected
+  udpStarted = false;
   digitalWrite(LED_BUILTIN, LOW);
 
   if (millis() - lastWifiLogTime >= 10000) {
@@ -151,25 +236,29 @@ void setup() {
   Serial.begin(115200);
   delay(500);
 
-  // Configure Motor Driver GPIOs
-  pinMode(PIN_PWM_LEFT, OUTPUT);
-  pinMode(PIN_DIR_LEFT, OUTPUT);
-  pinMode(PIN_PWM_RIGHT, OUTPUT);
-  pinMode(PIN_DIR_RIGHT, OUTPUT);
+  // Configure all 12 Motor Driver GPIOs (6 PWM + 6 DIR)
+  const int allPins[] = {
+    PIN_PWM_FL, PIN_DIR_FL, PIN_PWM_ML, PIN_DIR_ML, PIN_PWM_RL, PIN_DIR_RL,
+    PIN_PWM_FR, PIN_DIR_FR, PIN_PWM_MR, PIN_DIR_MR, PIN_PWM_RR, PIN_DIR_RR
+  };
+  for (int i = 0; i < 12; i++) {
+    pinMode(allPins[i], OUTPUT);
+  }
 
-  // Initialize all motors in SAFE STOPPED state
+  // Initialize all 6 motors in SAFE STOPPED state immediately
   stopAllMotors();
 
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
   Serial.println();
-  Serial.println("==================================================");
-  Serial.println("   ROVER ESP32 2-MOTOR LOCOMOTION TEST CONTROLLER");
-  Serial.println("   Left Motor:  PWM=GPIO 27, DIR=GPIO 14");
-  Serial.println("   Right Motor: PWM=GPIO 25, DIR=GPIO 26");
-  Serial.println("   Target IP:   10.42.0.122 | Port: 4210");
-  Serial.println("==================================================");
+  Serial.println("==========================================================");
+  Serial.println("   ROVER ESP32 6-MOTOR LOCOMOTION CONTROLLER");
+  Serial.println("   Driver 1 (Front):  FL(27,14) | FR(25,26)");
+  Serial.println("   Driver 2 (Middle): ML(33,32) | MR(18,19)");
+  Serial.println("   Driver 3 (Rear):   RL(23,22) | RR(21,13)");
+  Serial.println("   Static IP: 10.42.0.122 | UDP Port: 4210");
+  Serial.println("==========================================================");
 
   // 1. Clean Wi-Fi state initialization
   WiFi.persistent(false);
@@ -178,7 +267,7 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.setSleep(false); // Disable power-save to prevent UDP latency/drops
+  WiFi.setSleep(false);
 
   // 2. Configure Static IP (10.42.0.122)
   Serial.println("[WIFI] Configuring static IP (10.42.0.122)...");
@@ -192,7 +281,7 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   unsigned long startConnect = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startConnect < 25000)) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - startConnect < 20000)) {
     delay(500);
     Serial.print(".");
     digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
@@ -212,11 +301,11 @@ void setup() {
     Serial.println(UDP_PORT);
   } else {
     Serial.println();
-    Serial.println("[WIFI] Connect taking longer than usual; background task will continue associating.");
+    Serial.println("[WIFI] Connect pending; background task will continue associating.");
     digitalWrite(LED_BUILTIN, LOW);
   }
 
-  Serial.println("==================================================");
+  Serial.println("==========================================================");
 }
 
 // ==============================================================================
@@ -227,7 +316,13 @@ void loop() {
   // 1. Wi-Fi Link Resilience
   checkWiFiConnection();
 
-  // 2. Periodic 1Hz Heartbeat to Raspberry Pi 5 Gateway
+  // 2. USB Serial commands (local bench testing fallback)
+  if (Serial.available() > 0) {
+    String serialLine = Serial.readStringUntil('\n');
+    executeDriveCommand(serialLine.c_str());
+  }
+
+  // 3. Periodic 1Hz Heartbeat to Raspberry Pi 5 Gateway
   if (WiFi.status() == WL_CONNECTED && (millis() - lastHeartbeatTime >= HEARTBEAT_INTERVAL)) {
     lastHeartbeatTime = millis();
     heartbeatSequence++;
@@ -246,44 +341,51 @@ void loop() {
     udp.print(heartbeatSequence);
     udp.print(",\"rssi\":");
     udp.print(WiFi.RSSI());
+    udp.print(",\"left_pwm\":");
+    udp.print(currentLeftPwm);
+    udp.print(",\"right_pwm\":");
+    udp.print(currentRightPwm);
     udp.print("}");
     int txResult = udp.endPacket();
 
     digitalWrite(LED_BUILTIN, HIGH);
 
     if (txResult == 1) {
-      Serial.print("[HEARTBEAT TX OK] Sent seq=");
+      Serial.print("[HEARTBEAT TX OK] seq=");
       Serial.print(heartbeatSequence);
-      Serial.print(" | Motors: ");
-      Serial.println(motorsStopped ? "STOPPED" : "RUNNING");
+      Serial.print(" | L=");
+      Serial.print(currentLeftPwm);
+      Serial.print(" R=");
+      Serial.println(currentRightPwm);
     }
   }
 
-  // 3. Receive & Execute Incoming UDP Drive Commands (W, A, S, D, STOP)
-  int packetSize = udp.parsePacket();
-  if (packetSize) {
-    char packet[128] = {0};
-    int len = udp.read(packet, sizeof(packet) - 1);
+  // 4. Receive & Execute Incoming UDP Drive Commands
+  if (udpStarted && WiFi.status() == WL_CONNECTED) {
+    int packetSize = udp.parsePacket();
+    if (packetSize > 0) {
+      char packet[128] = {0};
+      int len = udp.read(packet, sizeof(packet) - 1);
 
-    if (len > 0) {
-      packet[len] = '\0';
+      if (len > 0) {
+        packet[len] = '\0';
 
-      // Trim any trailing carriage returns or newlines
-      while (len > 0 && (packet[len - 1] == '\r' || packet[len - 1] == '\n' || packet[len - 1] == ' ')) {
-        packet[--len] = '\0';
+        while (len > 0 && (packet[len - 1] == '\r' || packet[len - 1] == '\n' || packet[len - 1] == ' ')) {
+          packet[--len] = '\0';
+        }
+
+        Serial.print("[UDP RX] Sender: ");
+        Serial.print(udp.remoteIP());
+        Serial.print(" | Command: ");
+        Serial.println(packet);
+
+        executeDriveCommand(packet);
       }
-
-      Serial.print("[UDP RX] Sender: ");
-      Serial.print(udp.remoteIP());
-      Serial.print(" | Command: ");
-      Serial.println(packet);
-
-      executeDriveCommand(packet);
     }
   }
 
-  // 4. Command Timeout Failsafe Watchdog
-  // If no new drive command is received for > 800ms, automatically stop motors
+  // 5. Command Timeout Failsafe Watchdog
+  // If no new drive command is received for > 800ms, automatically stop all 6 motors
   if (!motorsStopped && lastCommandTime > 0 && (millis() - lastCommandTime > COMMAND_TIMEOUT)) {
     stopAllMotors();
     Serial.println("[WATCHDOG] Command timeout expired (> 800ms). Failsafe STOP engaged.");
