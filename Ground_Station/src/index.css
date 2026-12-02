@@ -1,28 +1,28 @@
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap');
 
 :root {
   font-family: 'Manrope', 'Segoe UI', sans-serif;
-  color: #e5e9ef;
-  background: #080b10;
+  color: #f4f4f5;
+  background: #070708;
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --bg: #080b10;
-  --surface: #10151d;
-  --surface-raised: #151c26;
-  --border: #252e3a;
+  --bg: #070708;
+  --surface: #101012;
+  --surface-raised: #17171a;
+  --surface-inset: #0b0b0d;
+  --border: #27272c;
+  --border-strong: #3f3f46;
 
-  --text: #e5e9ef;
-  --muted: #929eae;
-  --subtle: #657386;
+  --text: #fafafa;
+  --text-soft: #d4d4d8;
+  --muted: #a1a1aa;
+  --subtle: #71717a;
 
-  --accent: #78b9a8;
-  --accent-dim: #315c52;
-  --amber: #d9ae70;
-
+  --white: #ffffff;
   --mono: 'IBM Plex Mono', Consolas, monospace;
   --sans: 'Manrope', 'Segoe UI', sans-serif;
 }
@@ -31,19 +31,18 @@
   box-sizing: border-box;
 }
 
-html {
-  background: var(--bg);
-}
-
+html,
 body {
   margin: 0;
   min-width: 360px;
   min-height: 100vh;
   background: var(--bg);
+  color: var(--text);
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -57,6 +56,6 @@ button {
 }
 
 ::selection {
-  color: #ffffff;
-  background: #315c52;
+  color: #070708;
+  background: #ffffff;
 }
