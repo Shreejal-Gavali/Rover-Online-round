@@ -147,7 +147,12 @@ export interface ConnectionAndLogServiceState {
   sendDriveCommand: (
     intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP",
     throttle?: number,
-    mix?: { linearThrottle?: number; angularThrottle?: number }
+    mix?: {
+      linearThrottle?: number;
+      angularThrottle?: number;
+      steeringAngleDeg?: number;
+      steeringLimitDeg?: number;
+    }
   ) => Promise<boolean>;
   sendArmCommand: (targets: Array<{ actuator_id: string; target_value: number; unit?: string }>) => Promise<boolean>;
 
@@ -212,6 +217,7 @@ export function useConnectionAndLogService(
   const sequenceTracker = useRef<Map<string, number>>(new Map());
   const isConnectingRef = useRef(false);
   const activeSocketRef = useRef<WebSocket | null>(null);
+  const lastDriveLogKeyRef = useRef<string>("");
 
   const addEvent = useCallback(
     (severity: EventSeverity, source: EventSource, description: string) => {
@@ -729,7 +735,12 @@ export function useConnectionAndLogService(
     async (
       intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP",
       throttle = 0.8,
-      mix?: { linearThrottle?: number; angularThrottle?: number }
+      mix?: {
+        linearThrottle?: number;
+        angularThrottle?: number;
+        steeringAngleDeg?: number;
+        steeringLimitDeg?: number;
+      }
     ): Promise<boolean> => {
       const linearThrottle =
         mix?.linearThrottle !== undefined
@@ -747,6 +758,49 @@ export function useConnectionAndLogService(
           : intent === "RIGHT"
           ? throttle
           : 0.0;
+      const steeringLimitDeg = mix?.steeringLimitDeg ?? 45;
+      const steeringAngleDeg =
+        mix?.steeringAngleDeg !== undefined
+          ? mix.steeringAngleDeg
+          : Math.abs(angularThrottle) >= 0.05
+          ? (angularThrottle < 0 ? -steeringLimitDeg : steeringLimitDeg)
+          : 0;
+
+      const paramsPayload = {
+        intent,
+        linear_throttle: linearThrottle,
+        angular_throttle: angularThrottle,
+        speed_limit_factor: throttle,
+        steering_angle_deg: steeringAngleDeg,
+        steering_limit_deg: steeringLimitDeg,
+      };
+
+      const logKey = `${intent}:${linearThrottle.toFixed(2)}:${angularThrottle.toFixed(2)}:${steeringAngleDeg}`;
+      const shouldLog = lastDriveLogKeyRef.current !== logKey;
+      lastDriveLogKeyRef.current = logKey;
+
+      // Low-latency path: send directly over authenticated persistent Operator WebSocket when open
+      const ws = activeSocketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: "DRIVE_COMMAND",
+              command: {
+                target: "drive",
+                command_type: "HIGH_LEVEL_DRIVE",
+                params: paramsPayload,
+              },
+            })
+          );
+          if (shouldLog) {
+            addEvent("INFO", "DRIVE_INPUT", `Drive intent '${intent}' (steer ${steeringAngleDeg}°) sent via WS.`);
+          }
+          return true;
+        } catch {
+          // Fall through to HTTP POST fallback
+        }
+      }
 
       try {
         const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/commands/drive`, {
@@ -758,16 +812,13 @@ export function useConnectionAndLogService(
           body: JSON.stringify({
             target: "drive",
             command_type: "HIGH_LEVEL_DRIVE",
-            params: {
-              intent,
-              linear_throttle: linearThrottle,
-              angular_throttle: angularThrottle,
-              speed_limit_factor: throttle,
-            },
+            params: paramsPayload,
           }),
         });
         if (res.ok) {
-          addEvent("INFO", "DRIVE_INPUT", `Drive intent '${intent}' sent.`);
+          if (shouldLog) {
+            addEvent("INFO", "DRIVE_INPUT", `Drive intent '${intent}' (steer ${steeringAngleDeg}°) sent.`);
+          }
           return true;
         } else {
           const err = await res.json();

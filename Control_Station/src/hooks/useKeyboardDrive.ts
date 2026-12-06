@@ -3,9 +3,13 @@ import type { EventSeverity, EventSource } from "../types/events";
 
 export type DriveIntent = "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP";
 
+export const SERVO_ANGLE_LIMITS = [30, 45, 60, 90, 180] as const;
+export type ServoAngleLimit = (typeof SERVO_ANGLE_LIMITS)[number];
+
 export interface DriveMix {
   linearThrottle: number;
   angularThrottle: number;
+  steeringAngleDeg: number;
   label: string;
 }
 
@@ -19,7 +23,8 @@ export function computeSidePowers(
   }
   if (Math.abs(linearThrottle) >= 0.05 && Math.abs(angularThrottle) >= 0.05) {
     const outer = Math.min(1, Math.abs(linearThrottle));
-    const inner = outer * Math.max(0, 1 - Math.min(0.85, Math.abs(angularThrottle)));
+    // Option 2 Hybrid: front servo steers + gentle inner wheel speed (~70%) to assist arc without braking
+    const inner = outer * Math.max(0.55, 1 - 0.45 * Math.min(1, Math.abs(angularThrottle)));
     const sign = linearThrottle >= 0 ? 1 : -1;
     return angularThrottle < 0
       ? { left: sign * inner, right: sign * outer }
@@ -40,10 +45,16 @@ interface UseKeyboardDriveProps {
   isTabActive?: boolean;
   isArmed?: boolean;
   speedLimit?: number;
+  steeringLimit?: number;
   onDriveIntent?: (
     intent: DriveIntent,
     throttle?: number,
-    mix?: { linearThrottle?: number; angularThrottle?: number }
+    mix?: {
+      linearThrottle?: number;
+      angularThrottle?: number;
+      steeringAngleDeg?: number;
+      steeringLimitDeg?: number;
+    }
   ) => void;
   onLogEvent?: (severity: EventSeverity, source: EventSource, description: string) => void;
 }
@@ -62,7 +73,8 @@ function isTextInputElement(target: EventTarget | null): boolean {
 
 export function resolveDriveCommand(
   keys: DriveKey[],
-  speed: number
+  speed: number,
+  steeringLimit = 45
 ): { intent: DriveIntent; mix: DriveMix } {
   const hasW = keys.includes("w");
   const hasS = keys.includes("s");
@@ -71,58 +83,59 @@ export function resolveDriveCommand(
 
   const linDir = hasW && !hasS ? 1 : hasS && !hasW ? -1 : 0;
   const angDir = hasD && !hasA ? 1 : hasA && !hasD ? -1 : 0;
+  const steerDeg = angDir === 0 ? 0 : angDir * steeringLimit;
 
   if (linDir > 0 && angDir < 0) {
     return {
       intent: "FORWARD",
-      mix: { linearThrottle: speed, angularThrottle: -0.65, label: "GENTLE LEFT (W+A)" },
+      mix: { linearThrottle: speed, angularThrottle: -0.65, steeringAngleDeg: steerDeg, label: `GENTLE LEFT (${steerDeg}°)` },
     };
   }
   if (linDir > 0 && angDir > 0) {
     return {
       intent: "FORWARD",
-      mix: { linearThrottle: speed, angularThrottle: 0.65, label: "GENTLE RIGHT (W+D)" },
+      mix: { linearThrottle: speed, angularThrottle: 0.65, steeringAngleDeg: steerDeg, label: `GENTLE RIGHT (+${steerDeg}°)` },
     };
   }
   if (linDir < 0 && angDir < 0) {
     return {
       intent: "REVERSE",
-      mix: { linearThrottle: -speed, angularThrottle: -0.65, label: "REV LEFT (S+A)" },
+      mix: { linearThrottle: -speed, angularThrottle: -0.65, steeringAngleDeg: steerDeg, label: `REV LEFT (${steerDeg}°)` },
     };
   }
   if (linDir < 0 && angDir > 0) {
     return {
       intent: "REVERSE",
-      mix: { linearThrottle: -speed, angularThrottle: 0.65, label: "REV RIGHT (S+D)" },
+      mix: { linearThrottle: -speed, angularThrottle: 0.65, steeringAngleDeg: steerDeg, label: `REV RIGHT (+${steerDeg}°)` },
     };
   }
   if (linDir > 0) {
     return {
       intent: "FORWARD",
-      mix: { linearThrottle: speed, angularThrottle: 0, label: "FORWARD" },
+      mix: { linearThrottle: speed, angularThrottle: 0, steeringAngleDeg: 0, label: "FORWARD (0°)" },
     };
   }
   if (linDir < 0) {
     return {
       intent: "REVERSE",
-      mix: { linearThrottle: -speed, angularThrottle: 0, label: "REVERSE" },
+      mix: { linearThrottle: -speed, angularThrottle: 0, steeringAngleDeg: 0, label: "REVERSE (0°)" },
     };
   }
   if (angDir < 0) {
     return {
       intent: "LEFT",
-      mix: { linearThrottle: 0, angularThrottle: -speed, label: "PIVOT LEFT" },
+      mix: { linearThrottle: 0, angularThrottle: -speed, steeringAngleDeg: steerDeg, label: `PIVOT LEFT (${steerDeg}°)` },
     };
   }
   if (angDir > 0) {
     return {
       intent: "RIGHT",
-      mix: { linearThrottle: 0, angularThrottle: speed, label: "PIVOT RIGHT" },
+      mix: { linearThrottle: 0, angularThrottle: speed, steeringAngleDeg: steerDeg, label: `PIVOT RIGHT (+${steerDeg}°)` },
     };
   }
   return {
     intent: "STOP",
-    mix: { linearThrottle: 0, angularThrottle: 0, label: "STOP" },
+    mix: { linearThrottle: 0, angularThrottle: 0, steeringAngleDeg: 0, label: "STOP (0°)" },
   };
 }
 
@@ -130,6 +143,7 @@ export function useKeyboardDrive({
   isTabActive = true,
   isArmed = false,
   speedLimit = 0.8,
+  steeringLimit = 45,
   onDriveIntent,
   onLogEvent,
 }: UseKeyboardDriveProps = {}) {
@@ -139,6 +153,9 @@ export function useKeyboardDrive({
 
   const speedLimitRef = useRef(speedLimit);
   speedLimitRef.current = speedLimit;
+
+  const steeringLimitRef = useRef(steeringLimit);
+  steeringLimitRef.current = steeringLimit;
 
   const onDriveIntentRef = useRef(onDriveIntent);
   onDriveIntentRef.current = onDriveIntent;
@@ -150,7 +167,12 @@ export function useKeyboardDrive({
     setActiveKeys((prev) => {
       if (prev.length > 0) {
         if (isArmedRef.current && onDriveIntentRef.current) {
-          onDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
+          onDriveIntentRef.current("STOP", speedLimitRef.current, {
+            linearThrottle: 0,
+            angularThrottle: 0,
+            steeringAngleDeg: 0,
+            steeringLimitDeg: steeringLimitRef.current,
+          });
         }
         return [];
       }
@@ -176,10 +198,14 @@ export function useKeyboardDrive({
           if (prev.includes(key as DriveKey)) return prev;
           const updated = [...prev, key as DriveKey];
           const spd = speedLimitRef.current;
-          const { intent, mix } = resolveDriveCommand(updated, spd);
+          const steerLim = steeringLimitRef.current;
+          const { intent, mix } = resolveDriveCommand(updated, spd, steerLim);
 
           if (isArmedRef.current && onDriveIntentRef.current) {
-            onDriveIntentRef.current(intent, spd, mix);
+            onDriveIntentRef.current(intent, spd, {
+              ...mix,
+              steeringLimitDeg: steerLim,
+            });
             onLogEventRef.current?.(
               "INFO",
               "DRIVE_INPUT",
@@ -202,9 +228,13 @@ export function useKeyboardDrive({
         setActiveKeys((prev) => {
           const updated = prev.filter((k) => k !== key);
           const spd = speedLimitRef.current;
-          const { intent, mix } = resolveDriveCommand(updated, spd);
+          const steerLim = steeringLimitRef.current;
+          const { intent, mix } = resolveDriveCommand(updated, spd, steerLim);
           if (isArmedRef.current && onDriveIntentRef.current) {
-            onDriveIntentRef.current(intent, spd, mix);
+            onDriveIntentRef.current(intent, spd, {
+              ...mix,
+              steeringLimitDeg: steerLim,
+            });
           }
           return updated;
         });
@@ -234,16 +264,20 @@ export function useKeyboardDrive({
 
     const interval = setInterval(() => {
       const spd = speedLimitRef.current;
-      const { intent, mix } = resolveDriveCommand(activeKeys, spd);
+      const steerLim = steeringLimitRef.current;
+      const { intent, mix } = resolveDriveCommand(activeKeys, spd, steerLim);
       if (intent !== "STOP" && isArmedRef.current && onDriveIntentRef.current) {
-        onDriveIntentRef.current(intent, spd, mix);
+        onDriveIntentRef.current(intent, spd, {
+          ...mix,
+          steeringLimitDeg: steerLim,
+        });
       }
     }, 150);
 
     return () => clearInterval(interval);
   }, [isArmed, activeKeys]);
 
-  const currentResolved = resolveDriveCommand(activeKeys, speedLimit);
+  const currentResolved = resolveDriveCommand(activeKeys, speedLimit, steeringLimit);
 
   return {
     activeKeys,

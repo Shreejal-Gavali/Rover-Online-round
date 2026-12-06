@@ -525,30 +525,40 @@ async def handle_backend_message(
             intent = str(params.get("intent", "STOP")).upper()
             lin = float(params.get("linear_throttle", 0.0) or 0.0)
             ang = float(params.get("angular_throttle", 0.0) or 0.0)
+            steer_limit = float(params.get("steering_limit_deg") if params.get("steering_limit_deg") is not None else 45.0)
+            explicit_steer = params.get("steering_angle_deg")
+
+            if explicit_steer is not None:
+                steer_deg = int(round(max(-180.0, min(180.0, float(explicit_steer)))))
+            elif abs(ang) >= 0.05:
+                steer_sign = 1 if ang > 0 else -1
+                steer_deg = int(round(steer_sign * max(0.0, min(180.0, steer_limit))))
+            else:
+                steer_deg = 0
 
             if intent == "STOP" or (abs(lin) < 0.01 and abs(ang) < 0.01 and intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT")):
                 udp_cmd = "STOP"
             elif abs(lin) >= 0.05 and abs(ang) >= 0.05:
-                # Gentle turn: outer side fast, inner side slow (proportional to angular_throttle)
+                # Option 2 Hybrid gentle turn: front servo steers + mild differential (~70% inner speed)
                 outer_pwm = int(round(min(1.0, abs(lin)) * 255))
-                inner_ratio = max(0.0, 1.0 - min(0.85, abs(ang)))
+                inner_ratio = max(0.55, 1.0 - 0.45 * min(1.0, abs(ang)))
                 inner_pwm = int(round(outer_pwm * inner_ratio))
                 sign = 1 if lin >= 0 else -1
                 if ang < 0:
                     left_pwm, right_pwm = sign * inner_pwm, sign * outer_pwm
                 else:
                     left_pwm, right_pwm = sign * outer_pwm, sign * inner_pwm
-                udp_cmd = f"DRIVE:{left_pwm}:{right_pwm}"
+                udp_cmd = f"DRIVE:{left_pwm}:{right_pwm}:{steer_deg}"
             elif abs(lin) >= 0.05:
                 pwm = int(round(max(-1.0, min(1.0, lin)) * 255))
-                udp_cmd = f"DRIVE:{pwm}:{pwm}"
+                udp_cmd = f"DRIVE:{pwm}:{pwm}:{steer_deg}"
             elif abs(ang) >= 0.05:
-                # Pivot turn: inner side stops (0), outer side runs forward
+                # Pivot turn with front servo steering: inner side stops (0), outer side runs forward
                 pwm = int(round(min(1.0, abs(ang)) * 255))
                 if ang < 0:
-                    udp_cmd = f"DRIVE:0:{pwm}"
+                    udp_cmd = f"DRIVE:0:{pwm}:{steer_deg}"
                 else:
-                    udp_cmd = f"DRIVE:{pwm}:0"
+                    udp_cmd = f"DRIVE:{pwm}:0:{steer_deg}"
             else:
                 if intent not in ("FORWARD", "REVERSE", "LEFT", "RIGHT", "STOP"):
                     if "W" in intent: intent = "FORWARD"
@@ -556,7 +566,12 @@ async def handle_backend_message(
                     elif "A" in intent: intent = "LEFT"
                     elif "D" in intent: intent = "RIGHT"
                     else: intent = "STOP"
-                udp_cmd = intent
+                if intent == "LEFT":
+                    udp_cmd = f"DRIVE:0:200:{-int(round(max(0.0, min(180.0, steer_limit))))}"
+                elif intent == "RIGHT":
+                    udp_cmd = f"DRIVE:200:0:{int(round(max(0.0, min(180.0, steer_limit))))}"
+                else:
+                    udp_cmd = intent
 
             target_ip = tracker.last_sender_ip if (tracker and tracker.last_sender_ip) else esp32_ip
             payload_bytes = udp_cmd.encode("utf-8")

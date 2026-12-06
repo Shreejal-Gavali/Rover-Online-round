@@ -19,6 +19,8 @@ interface RoverTopDownProps {
   esp32LocomotionStatus?: DeviceConnectionStatus;
   leftPower?: number;
   rightPower?: number;
+  steerAngleDeg?: number;
+  steerLimitDeg?: number;
 }
 
 export const RoverTopDown: React.FC<RoverTopDownProps> = ({
@@ -30,8 +32,12 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
   esp32LocomotionStatus = "DISCONNECTED",
   leftPower = 0,
   rightPower = 0,
+  steerAngleDeg = 0,
+  steerLimitDeg = 45,
 }) => {
   const isConnected = esp32LocomotionStatus === "CONNECTED";
+  // Visual front-wheel tilt capped at +/- 45 deg so SVG remains readable even when testing 90/180 deg limits
+  const visualWheelTilt = Math.max(-45, Math.min(45, steerAngleDeg * 0.5));
 
   const getSidePower = (wheelName: string) => {
     const key = wheelName.toLowerCase();
@@ -125,18 +131,20 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           <line x1="85" y1="155" x2="255" y2="155" stroke="#2d333b" strokeWidth="3" strokeDasharray="4 2" />
 
           {/* 6 Drive Wheels */}
-          {/* 1. Front-Left (FL) */}
-          <rect
-            x="45"
-            y="42"
-            width="28"
-            height="46"
-            rx="4"
-            fill={getWheelFill("FL")}
-            stroke={getWheelStroke("FL")}
-            strokeWidth="2"
-          />
-          <text x="59" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FL</text>
+          {/* 1. Front-Left (FL) - Steered by Front Servo */}
+          <g transform={`rotate(${visualWheelTilt}, 59, 65)`}>
+            <rect
+              x="45"
+              y="42"
+              width="28"
+              height="46"
+              rx="4"
+              fill={getWheelFill("FL")}
+              stroke={getWheelStroke("FL")}
+              strokeWidth="2"
+            />
+            <text x="59" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FL</text>
+          </g>
           {wheelRpms?.fl !== undefined && (
             <text x="36" y="69" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.fl} rpm</text>
           )}
@@ -173,18 +181,20 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="36" y="259" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.rl} rpm</text>
           )}
 
-          {/* 4. Front-Right (FR) */}
-          <rect
-            x="267"
-            y="42"
-            width="28"
-            height="46"
-            rx="4"
-            fill={getWheelFill("FR")}
-            stroke={getWheelStroke("FR")}
-            strokeWidth="2"
-          />
-          <text x="281" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FR</text>
+          {/* 4. Front-Right (FR) - Steered by Front Servo */}
+          <g transform={`rotate(${visualWheelTilt}, 281, 65)`}>
+            <rect
+              x="267"
+              y="42"
+              width="28"
+              height="46"
+              rx="4"
+              fill={getWheelFill("FR")}
+              stroke={getWheelStroke("FR")}
+              strokeWidth="2"
+            />
+            <text x="281" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FR</text>
+          </g>
           {wheelRpms?.fr !== undefined && (
             <text x="303" y="69" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.fr} rpm</text>
           )}
@@ -260,6 +270,44 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             textAnchor="middle"
           >
             {isConnected ? "6 MOTORS: READY" : "MOTORS: NOT CONNECTED"}
+          </text>
+
+          {/* Front Differential Steering Linkage + Single Front Servo (rendered above chassis front edge) */}
+          <line
+            x1="73"
+            y1="65"
+            x2="267"
+            y2="65"
+            stroke={steerAngleDeg !== 0 ? "#58a6ff" : "#3d454f"}
+            strokeWidth="2.5"
+            strokeDasharray="4 2"
+          />
+          <circle
+            cx="170"
+            cy="65"
+            r="8"
+            fill="#161b22"
+            stroke={steerAngleDeg !== 0 ? "#3fb950" : "#58a6ff"}
+            strokeWidth="2"
+          />
+          <line
+            x1="170"
+            y1="65"
+            x2={170 + Math.sin((visualWheelTilt * Math.PI) / 180) * 11}
+            y2={65 - Math.cos((visualWheelTilt * Math.PI) / 180) * 11}
+            stroke={steerAngleDeg !== 0 ? "#3fb950" : "#58a6ff"}
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          <text
+            x="170"
+            y="91"
+            fill={steerAngleDeg !== 0 ? "#3fb950" : "#8b949e"}
+            fontSize="7.5"
+            fontWeight="bold"
+            textAnchor="middle"
+          >
+            {`SERVO: ${steerAngleDeg > 0 ? `+${steerAngleDeg}` : steerAngleDeg}° (MAX ±${steerLimitDeg}°)`}
           </text>
         </svg>
       </div>

@@ -38,6 +38,8 @@ class HighLevelDriveParams(BaseModel):
     linear_throttle: float = Field(default=0.0, ge=-1.0, le=1.0)
     angular_throttle: float = Field(default=0.0, ge=-1.0, le=1.0)
     speed_limit_factor: float | None = Field(default=None, ge=0.0, le=1.0)
+    steering_angle_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
+    steering_limit_deg: float | None = Field(default=None, ge=0.0, le=180.0)
 
 
 class OperatorDriveCommand(BaseModel):

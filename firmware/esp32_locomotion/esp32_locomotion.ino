@@ -2,19 +2,21 @@
 #include <WiFiUdp.h>
 
 // ==============================================================================
-// ROVER 6-MOTOR LOCOMOTION CONTROLLER FIRMWARE (ESP32)
-// Supports 3x Dual-Channel DC Motor Drivers (PWM + DIR per channel):
+// ROVER 6-MOTOR + FRONT SERVO LOCOMOTION CONTROLLER FIRMWARE (ESP32)
+// Supports 3x Dual-Channel DC Motor Drivers (PWM + DIR per channel) + 1 Front Steering Servo:
 //   Driver 1 (Front Axle):  FL -> PWM=GPIO 27, DIR=GPIO 14 | FR -> PWM=GPIO 25, DIR=GPIO 26
 //   Driver 2 (Middle Axle): ML -> PWM=GPIO 33, DIR=GPIO 32 | MR -> PWM=GPIO 18, DIR=GPIO 19
 //   Driver 3 (Rear Axle):   RL -> PWM=GPIO 23, DIR=GPIO 22 | RR -> PWM=GPIO 21, DIR=GPIO 13
+//   Front Steering Servo:   Signal -> GPIO 4 (50 Hz LEDC PWM, 0 deg = straight ahead)
 //
-// Steering Logic:
-//   - FORWARD (W):     All 6 motors forward at target speed
-//   - REVERSE (S):     All 6 motors reverse at target speed
-//   - PIVOT LEFT (A):  Left 3 motors STOP, Right 3 motors run FORWARD
-//   - PIVOT RIGHT (D): Right 3 motors STOP, Left 3 motors run FORWARD
-//   - GENTLE LEFT:     Left 3 motors run SLOW (~35%), Right 3 motors run FAST (100%)
-//   - GENTLE RIGHT:    Right 3 motors run SLOW (~35%), Left 3 motors run FAST (100%)
+// Steering Logic (Option 2 Hybrid: Front Servo + Tuned Differential):
+//   - Initial / Straight (0 deg): Servo centered straight ahead; resets to 0 deg when A/D released or STOP
+//   - FORWARD (W):     All 6 motors forward, servo = 0 deg
+//   - REVERSE (S):     All 6 motors reverse, servo = 0 deg
+//   - PIVOT LEFT (A):  Left 3 motors STOP, Right 3 motors FWD, servo = -limit deg
+//   - PIVOT RIGHT (D): Right 3 motors STOP, Left 3 motors FWD, servo = +limit deg
+//   - GENTLE LEFT:     Left 3 motors ~70%, Right 3 motors 100%, servo = -limit deg
+//   - GENTLE RIGHT:    Right 3 motors ~70%, Left 3 motors 100%, servo = +limit deg
 // ==============================================================================
 
 // --- Left Side GPIO Pin Definitions (3 Motors: FL, ML, RL) ---
@@ -50,7 +52,22 @@ const bool DIR_RR_FWD = HIGH;  const bool DIR_RR_REV = LOW;
 // --- Default Speed Settings (0 - 255) for legacy discrete commands ---
 const int SPEED_NORMAL    = 200; // ~78% power
 const int SPEED_TURN_FAST = 200; // Outer side speed on turn
-const int SPEED_TURN_SLOW = 75;  // Inner side slow speed for gentle turns (~30%)
+const int SPEED_TURN_SLOW = 140; // Inner side speed for Option 2 hybrid gentle turns (~70%)
+
+// --- Front Steering Servo Configuration (50 Hz PWM, zero extra libraries) ---
+// Logical steering angle: 0 deg = straight ahead, negative = LEFT, positive = RIGHT.
+// Physical servo angle = SERVO_CENTER_DEG + steerDeg (clamped to [SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG]).
+const int  PIN_SERVO_STEER    = 4;     // Signal GPIO for front differential steering servo
+const int  SERVO_LEDC_CHANNEL = 15;    // Dedicated LEDC channel for Arduino-ESP32 v2.x (separate from motor analogWrite)
+const int  SERVO_PWM_FREQ     = 50;    // Standard 50 Hz servo frequency (20,000 us period)
+const int  SERVO_PWM_RES_BITS = 14;    // 14-bit resolution (0..16383)
+const int  SERVO_CENTER_DEG   = 90;    // Physical angle corresponding to 0 deg straight ahead
+const int  SERVO_PHYS_MIN_DEG = 0;     // Physical minimum safe angle
+const int  SERVO_PHYS_MAX_DEG = 180;   // Physical maximum safe angle (set to 270/360 if using wider-angle servo)
+const int  SERVO_MIN_PULSE_US = 500;   // Pulse width at SERVO_PHYS_MIN_DEG
+const int  SERVO_MAX_PULSE_US = 2500;  // Pulse width at SERVO_PHYS_MAX_DEG
+const bool SERVO_INVERT_DIR   = false; // Flip true if left/right mechanical linkage is mirrored
+const int  DEFAULT_STEER_DEG  = 45;    // Default angle for legacy LEFT/RIGHT commands without explicit angle
 
 // --- Network Configuration (Pi 5 Hotspot: 10.42.0.1) ---
 const char* WIFI_SSID     = "Rover-Control";
@@ -76,6 +93,7 @@ unsigned long heartbeatSequence = 0;
 bool motorsStopped  = true;
 int  currentLeftPwm  = 0; // Signed PWM (-255..255)
 int  currentRightPwm = 0; // Signed PWM (-255..255)
+int  currentSteerDeg = 0; // Logical steering angle (-180..180), 0 = straight ahead
 
 // Onboard Status LED (GPIO 2 on standard ESP32 boards)
 #ifndef LED_BUILTIN
@@ -131,6 +149,36 @@ void setRightSide(int signedPwm) {
   }
 }
 
+// ==============================================================================
+// FRONT STEERING SERVO PRIMITIVES
+// ==============================================================================
+
+void initSteeringServo() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  ledcAttach(PIN_SERVO_STEER, SERVO_PWM_FREQ, SERVO_PWM_RES_BITS);
+#else
+  ledcSetup(SERVO_LEDC_CHANNEL, SERVO_PWM_FREQ, SERVO_PWM_RES_BITS);
+  ledcAttachPin(PIN_SERVO_STEER, SERVO_LEDC_CHANNEL);
+#endif
+}
+
+void setSteeringAngle(int steerDeg) {
+  steerDeg = constrain(steerDeg, -180, 180);
+  currentSteerDeg = steerDeg;
+
+  int signedSteer = SERVO_INVERT_DIR ? -steerDeg : steerDeg;
+  int physDeg = constrain(SERVO_CENTER_DEG + signedSteer, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG);
+  uint32_t pulseUs = map(physDeg, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  uint32_t maxDuty = (1UL << SERVO_PWM_RES_BITS) - 1UL;
+  uint32_t duty = (pulseUs * maxDuty) / 20000UL;
+
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  ledcWrite(PIN_SERVO_STEER, duty);
+#else
+  ledcWrite(SERVO_LEDC_CHANNEL, duty);
+#endif
+}
+
 void driveAllMotors(int leftSignedPwm, int rightSignedPwm) {
   setLeftSide(leftSignedPwm);
   setRightSide(rightSignedPwm);
@@ -139,9 +187,10 @@ void driveAllMotors(int leftSignedPwm, int rightSignedPwm) {
 
 void stopAllMotors() {
   driveAllMotors(0, 0);
+  setSteeringAngle(0); // Reset steering back to 0 deg straight ahead
 }
 
-// Drive Command Execution: supports "DRIVE:<left>:<right>" and discrete W/A/S/D/STOP
+// Drive Command Execution: supports "DRIVE:<left>:<right>:<steer_deg>", "DRIVE:<left>:<right>", "STEER:<deg>", and discrete W/A/S/D/STOP
 void executeDriveCommand(const char* rawCmd) {
   String cmd(rawCmd);
   cmd.trim();
@@ -150,56 +199,82 @@ void executeDriveCommand(const char* rawCmd) {
 
   lastCommandTime = millis();
 
-  // Proportional / differential command from Pi Gateway: "DRIVE:<left_pwm>:<right_pwm>"
+  // Proportional / hybrid command from Pi Gateway:
+  // "DRIVE:<left_pwm>:<right_pwm>:<steer_deg>" or legacy "DRIVE:<left_pwm>:<right_pwm>"
   if (cmd.startsWith("DRIVE:")) {
     int firstColon = cmd.indexOf(':');
     int secondColon = cmd.indexOf(':', firstColon + 1);
     if (secondColon > firstColon) {
       int leftPwm = cmd.substring(firstColon + 1, secondColon).toInt();
-      int rightPwm = cmd.substring(secondColon + 1).toInt();
+      int thirdColon = cmd.indexOf(':', secondColon + 1);
+      int rightPwm = 0;
+      int steerDeg = 0;
+      if (thirdColon > secondColon) {
+        rightPwm = cmd.substring(secondColon + 1, thirdColon).toInt();
+        steerDeg = cmd.substring(thirdColon + 1).toInt();
+      } else {
+        rightPwm = cmd.substring(secondColon + 1).toInt();
+      }
       driveAllMotors(leftPwm, rightPwm);
-      Serial.print("[DRIVE 6M] L=");
+      setSteeringAngle(steerDeg);
+      Serial.print("[DRIVE 6M+S] L=");
       Serial.print(currentLeftPwm);
       Serial.print(" | R=");
-      Serial.println(currentRightPwm);
+      Serial.print(currentRightPwm);
+      Serial.print(" | STEER=");
+      Serial.print(currentSteerDeg);
+      Serial.println(" deg");
       return;
     }
   }
 
+  // Standalone steering angle test command: "STEER:<deg>"
+  if (cmd.startsWith("STEER:")) {
+    int colon = cmd.indexOf(':');
+    int steerDeg = cmd.substring(colon + 1).toInt();
+    setSteeringAngle(steerDeg);
+    Serial.print("[STEER] Target=");
+    Serial.print(currentSteerDeg);
+    Serial.println(" deg");
+    return;
+  }
+
   if (cmd == "FORWARD" || cmd == "W") {
     driveAllMotors(SPEED_NORMAL, SPEED_NORMAL);
-    Serial.println("[DRIVE 6M] FORWARD (L=FWD, R=FWD)");
+    setSteeringAngle(0);
+    Serial.println("[DRIVE 6M+S] FORWARD (L=FWD, R=FWD, STEER=0)");
   }
   else if (cmd == "REVERSE" || cmd == "BACKWARD" || cmd == "S") {
     driveAllMotors(-SPEED_NORMAL, -SPEED_NORMAL);
-    Serial.println("[DRIVE 6M] REVERSE (L=REV, R=REV)");
+    setSteeringAngle(0);
+    Serial.println("[DRIVE 6M+S] REVERSE (L=REV, R=REV, STEER=0)");
   }
   else if (cmd == "LEFT" || cmd == "A") {
-    // Pivot Left: Left 3 motors STOP, Right 3 motors RUN
     driveAllMotors(0, SPEED_TURN_FAST);
-    Serial.println("[DRIVE 6M] PIVOT LEFT (L=0, R=FWD)");
+    setSteeringAngle(-DEFAULT_STEER_DEG);
+    Serial.println("[DRIVE 6M+S] PIVOT LEFT (L=0, R=FWD, STEER=-45)");
   }
   else if (cmd == "RIGHT" || cmd == "D") {
-    // Pivot Right: Right 3 motors STOP, Left 3 motors RUN
     driveAllMotors(SPEED_TURN_FAST, 0);
-    Serial.println("[DRIVE 6M] PIVOT RIGHT (L=FWD, R=0)");
+    setSteeringAngle(DEFAULT_STEER_DEG);
+    Serial.println("[DRIVE 6M+S] PIVOT RIGHT (L=FWD, R=0, STEER=+45)");
   }
   else if (cmd == "GENTLE_LEFT" || cmd == "WA") {
-    // Gentle Left: Left 3 motors SLOW, Right 3 motors FAST
     driveAllMotors(SPEED_TURN_SLOW, SPEED_TURN_FAST);
-    Serial.println("[DRIVE 6M] GENTLE LEFT (L=SLOW, R=FAST)");
+    setSteeringAngle(-DEFAULT_STEER_DEG);
+    Serial.println("[DRIVE 6M+S] GENTLE LEFT (L=70%, R=100%, STEER=-45)");
   }
   else if (cmd == "GENTLE_RIGHT" || cmd == "WD") {
-    // Gentle Right: Left 3 motors FAST, Right 3 motors SLOW
     driveAllMotors(SPEED_TURN_FAST, SPEED_TURN_SLOW);
-    Serial.println("[DRIVE 6M] GENTLE RIGHT (L=FAST, R=SLOW)");
+    setSteeringAngle(DEFAULT_STEER_DEG);
+    Serial.println("[DRIVE 6M+S] GENTLE RIGHT (L=100%, R=70%, STEER=+45)");
   }
   else if (cmd == "STOP") {
     stopAllMotors();
-    Serial.println("[DRIVE 6M] STOP");
+    Serial.println("[DRIVE 6M+S] STOP (MOTORS=0, STEER=0)");
   }
   else {
-    Serial.print("[DRIVE 6M] Unknown command received: ");
+    Serial.print("[DRIVE 6M+S] Unknown command received: ");
     Serial.println(cmd);
   }
 }
@@ -234,6 +309,7 @@ void checkWiFiConnection() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(20);
   delay(500);
 
   // Configure all 12 Motor Driver GPIOs (6 PWM + 6 DIR)
@@ -245,7 +321,10 @@ void setup() {
     pinMode(allPins[i], OUTPUT);
   }
 
-  // Initialize all 6 motors in SAFE STOPPED state immediately
+  // Initialize front steering servo and set initial angle to 0 deg (straight ahead)
+  initSteeringServo();
+
+  // Initialize all 6 motors in SAFE STOPPED state & servo at 0 deg immediately
   stopAllMotors();
 
   pinMode(LED_BUILTIN, OUTPUT);
@@ -253,10 +332,11 @@ void setup() {
 
   Serial.println();
   Serial.println("==========================================================");
-  Serial.println("   ROVER ESP32 6-MOTOR LOCOMOTION CONTROLLER");
+  Serial.println("   ROVER ESP32 6-MOTOR + FRONT SERVO LOCOMOTION");
   Serial.println("   Driver 1 (Front):  FL(27,14) | FR(25,26)");
   Serial.println("   Driver 2 (Middle): ML(33,32) | MR(18,19)");
   Serial.println("   Driver 3 (Rear):   RL(23,22) | RR(21,13)");
+  Serial.println("   Front Servo (Steer): GPIO 4 (Init: 0 deg / straight)");
   Serial.println("   Static IP: 10.42.0.122 | UDP Port: 4210");
   Serial.println("==========================================================");
 
@@ -345,6 +425,8 @@ void loop() {
     udp.print(currentLeftPwm);
     udp.print(",\"right_pwm\":");
     udp.print(currentRightPwm);
+    udp.print(",\"steer_deg\":");
+    udp.print(currentSteerDeg);
     udp.print("}");
     int txResult = udp.endPacket();
 
@@ -385,9 +467,9 @@ void loop() {
   }
 
   // 5. Command Timeout Failsafe Watchdog
-  // If no new drive command is received for > 800ms, automatically stop all 6 motors
-  if (!motorsStopped && lastCommandTime > 0 && (millis() - lastCommandTime > COMMAND_TIMEOUT)) {
+  // If no new drive command is received for > 800ms, stop all 6 motors and reset steering to 0 deg
+  if ((!motorsStopped || currentSteerDeg != 0) && lastCommandTime > 0 && (millis() - lastCommandTime > COMMAND_TIMEOUT)) {
     stopAllMotors();
-    Serial.println("[WATCHDOG] Command timeout expired (> 800ms). Failsafe STOP engaged.");
+    Serial.println("[WATCHDOG] Command timeout expired (> 800ms). Failsafe STOP + 0 deg steer engaged.");
   }
 }

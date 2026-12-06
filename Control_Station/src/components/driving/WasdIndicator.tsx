@@ -10,10 +10,16 @@ interface WasdIndicatorProps {
   activeMix?: DriveMix;
   isArmed?: boolean;
   speedLimit?: number;
+  steeringLimit?: number;
   onSendDriveIntent?: (
     intent: DriveIntent,
     throttle?: number,
-    mix?: { linearThrottle?: number; angularThrottle?: number }
+    mix?: {
+      linearThrottle?: number;
+      angularThrottle?: number;
+      steeringAngleDeg?: number;
+      steeringLimitDeg?: number;
+    }
   ) => void;
   onHoldMixChange?: (mix: DriveMix | null) => void;
 }
@@ -23,6 +29,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   activeMix,
   isArmed = false,
   speedLimit = 0.8,
+  steeringLimit = 45,
   onSendDriveIntent,
   onHoldMixChange,
 }) => {
@@ -34,6 +41,9 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
 
   const speedLimitRef = useRef(speedLimit);
   speedLimitRef.current = speedLimit;
+
+  const steeringLimitRef = useRef(steeringLimit);
+  steeringLimitRef.current = steeringLimit;
 
   const onSendDriveIntentRef = useRef(onSendDriveIntent);
   onSendDriveIntentRef.current = onSendDriveIntent;
@@ -47,7 +57,12 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
       holdTimerRef.current = null;
     }
     if (isArmedRef.current && onSendDriveIntentRef.current) {
-      onSendDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
+      onSendDriveIntentRef.current("STOP", speedLimitRef.current, {
+        linearThrottle: 0,
+        angularThrottle: 0,
+        steeringAngleDeg: 0,
+        steeringLimitDeg: steeringLimitRef.current,
+      });
     }
     setHeldKey(null);
     onHoldMixChangeRef.current?.(null);
@@ -59,9 +74,13 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
 
     const dispatchNow = () => {
       const spd = speedLimitRef.current;
-      const { intent, mix } = resolveDriveCommand([key], spd);
+      const steerLim = steeringLimitRef.current;
+      const { intent, mix } = resolveDriveCommand([key], spd, steerLim);
       onHoldMixChangeRef.current?.(mix);
-      onSendDriveIntentRef.current?.(intent, spd, mix);
+      onSendDriveIntentRef.current?.(intent, spd, {
+        ...mix,
+        steeringLimitDeg: steerLim,
+      });
     };
 
     dispatchNow();
@@ -112,7 +131,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   const isKeyActive = (key: string) => activeKeys.includes(key) || heldKey === key;
 
   const currentLabel = heldKey
-    ? resolveDriveCommand([heldKey as "w" | "a" | "s" | "d"], speedLimit).mix.label
+    ? resolveDriveCommand([heldKey as "w" | "a" | "s" | "d"], speedLimit, steeringLimit).mix.label
     : activeKeys.length > 0
     ? activeMix?.label || activeKeys.map((k) => k.toUpperCase()).join("+")
     : null;

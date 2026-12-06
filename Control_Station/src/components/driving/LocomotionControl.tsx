@@ -5,6 +5,7 @@ import type { RoverWheelEncoders, RoverWheelStates } from "../../services/rovert
 import type { DeviceConnectionStatus } from "../../types/status";
 import {
   computeSidePowers,
+  SERVO_ANGLE_LIMITS,
   type DriveIntent,
   type DriveMix,
 } from "../../hooks/useKeyboardDrive";
@@ -16,6 +17,8 @@ interface LocomotionControlProps {
   esp32LocomotionStatus?: DeviceConnectionStatus;
   speedLimit?: number;
   onChangeSpeedLimit?: (val: number) => void;
+  steeringAngleLimit?: number;
+  onChangeSteeringAngleLimit?: (val: number) => void;
   wheelRpms?: RoverWheelMetrics;
   wheelEncoders?: RoverWheelEncoders;
   wheelStates?: RoverWheelStates;
@@ -24,7 +27,12 @@ interface LocomotionControlProps {
   onSendDriveIntent?: (
     intent: DriveIntent,
     throttle?: number,
-    mix?: { linearThrottle?: number; angularThrottle?: number }
+    mix?: {
+      linearThrottle?: number;
+      angularThrottle?: number;
+      steeringAngleDeg?: number;
+      steeringLimitDeg?: number;
+    }
   ) => void;
 }
 
@@ -43,6 +51,8 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
   esp32LocomotionStatus = "DISCONNECTED",
   speedLimit = 0.8,
   onChangeSpeedLimit,
+  steeringAngleLimit = 45,
+  onChangeSteeringAngleLimit,
   wheelRpms,
   wheelEncoders,
   wheelStates,
@@ -61,23 +71,26 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
   const speedLimitRef = useRef(speedLimit);
   speedLimitRef.current = speedLimit;
 
+  const steeringAngleLimitRef = useRef(steeringAngleLimit);
+  steeringAngleLimitRef.current = steeringAngleLimit;
+
   const onSendDriveIntentRef = useRef(onSendDriveIntent);
   onSendDriveIntentRef.current = onSendDriveIntent;
 
-  const getButtonCommand = (btn: DirectButtonId, spd: number): { intent: DriveIntent; mix: DriveMix } => {
+  const getButtonCommand = (btn: DirectButtonId, spd: number, steerLim: number): { intent: DriveIntent; mix: DriveMix } => {
     switch (btn) {
       case "FORWARD":
-        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: 0, label: "FORWARD" } };
+        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: 0, steeringAngleDeg: 0, label: "FORWARD (0°)" } };
       case "REVERSE":
-        return { intent: "REVERSE", mix: { linearThrottle: -spd, angularThrottle: 0, label: "REVERSE" } };
+        return { intent: "REVERSE", mix: { linearThrottle: -spd, angularThrottle: 0, steeringAngleDeg: 0, label: "REVERSE (0°)" } };
       case "PIVOT_LEFT":
-        return { intent: "LEFT", mix: { linearThrottle: 0, angularThrottle: -spd, label: "PIVOT LEFT" } };
+        return { intent: "LEFT", mix: { linearThrottle: 0, angularThrottle: -spd, steeringAngleDeg: -steerLim, label: `PIVOT LEFT (-${steerLim}°)` } };
       case "PIVOT_RIGHT":
-        return { intent: "RIGHT", mix: { linearThrottle: 0, angularThrottle: spd, label: "PIVOT RIGHT" } };
+        return { intent: "RIGHT", mix: { linearThrottle: 0, angularThrottle: spd, steeringAngleDeg: steerLim, label: `PIVOT RIGHT (+${steerLim}°)` } };
       case "GENTLE_LEFT":
-        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: -0.65, label: "GENTLE LEFT" } };
+        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: -0.65, steeringAngleDeg: -steerLim, label: `GENTLE LEFT (-${steerLim}°)` } };
       case "GENTLE_RIGHT":
-        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: 0.65, label: "GENTLE RIGHT" } };
+        return { intent: "FORWARD", mix: { linearThrottle: spd, angularThrottle: 0.65, steeringAngleDeg: steerLim, label: `GENTLE RIGHT (+${steerLim}°)` } };
     }
   };
 
@@ -87,7 +100,12 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
       holdTimerRef.current = null;
     }
     if (isArmedRef.current && onSendDriveIntentRef.current) {
-      onSendDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
+      onSendDriveIntentRef.current("STOP", speedLimitRef.current, {
+        linearThrottle: 0,
+        angularThrottle: 0,
+        steeringAngleDeg: 0,
+        steeringLimitDeg: steeringAngleLimitRef.current,
+      });
     }
     setHeldButton(null);
     setButtonMix(null);
@@ -106,9 +124,13 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
       setHeldButton(btn);
       const dispatchNow = () => {
         const spd = speedLimitRef.current;
-        const { intent, mix } = getButtonCommand(btn, spd);
+        const steerLim = steeringAngleLimitRef.current;
+        const { intent, mix } = getButtonCommand(btn, spd, steerLim);
         setButtonMix(mix);
-        onSendDriveIntentRef.current?.(intent, spd, mix);
+        onSendDriveIntentRef.current?.(intent, spd, {
+          ...mix,
+          steeringLimitDeg: steerLim,
+        });
       };
 
       dispatchNow();
@@ -147,7 +169,12 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
     setButtonMix(null);
     setWasdHoldMix(null);
     if (isArmedRef.current && onSendDriveIntentRef.current) {
-      onSendDriveIntentRef.current("STOP", speedLimitRef.current, { linearThrottle: 0, angularThrottle: 0 });
+      onSendDriveIntentRef.current("STOP", speedLimitRef.current, {
+        linearThrottle: 0,
+        angularThrottle: 0,
+        steeringAngleDeg: 0,
+        steeringLimitDeg: steeringAngleLimitRef.current,
+      });
     }
   }, []);
 
@@ -184,6 +211,8 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
     effectiveMix?.linearThrottle ?? 0,
     effectiveMix?.angularThrottle ?? 0
   );
+
+  const effectiveSteerDeg = effectiveMix?.steeringAngleDeg ?? 0;
 
   const isLocoConnected = esp32LocomotionStatus === "CONNECTED";
 
@@ -240,12 +269,15 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
             esp32LocomotionStatus={esp32LocomotionStatus}
             leftPower={sidePowers.left}
             rightPower={sidePowers.right}
+            steerAngleDeg={effectiveSteerDeg}
+            steerLimitDeg={steeringAngleLimit}
           />
           <WasdIndicator
             activeKeys={activeKeys}
             activeMix={activeMix}
             isArmed={isArmed}
             speedLimit={speedLimit}
+            steeringLimit={steeringAngleLimit}
             onSendDriveIntent={onSendDriveIntent}
             onHoldMixChange={setWasdHoldMix}
           />
@@ -298,6 +330,60 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
             >
               {Math.round(speedLimit * 100)}% ({pwmPreview} PWM)
             </span>
+          </div>
+        </div>
+
+        {/* Front Servo Steering Angle Restriction Selector */}
+        <div
+          style={{
+            backgroundColor: "var(--bg-card)",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: "6px",
+            padding: "10px 14px",
+            marginTop: "10px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+            <span className="panel-sub-label" style={{ margin: 0 }}>
+              FRONT SERVO ANGLE RESTRICTION (DIFFERENTIAL STEERING)
+            </span>
+            <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+              Initial / straight = 0° &bull; Resets to 0° when A/D released &bull; Active:{" "}
+              <strong style={{ color: effectiveSteerDeg === 0 ? "#58a6ff" : "#3fb950" }}>
+                {effectiveSteerDeg > 0 ? `+${effectiveSteerDeg}° (RIGHT)` : effectiveSteerDeg < 0 ? `${effectiveSteerDeg}° (LEFT)` : "0° (STRAIGHT)"}
+              </strong>
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }} role="group" aria-label="Servo steering angle limit">
+            {SERVO_ANGLE_LIMITS.map((deg) => {
+              const selected = steeringAngleLimit === deg;
+              return (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => onChangeSteeringAngleLimit?.(deg)}
+                  style={{
+                    padding: "5px 11px",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    border: selected ? "1px solid #3fb950" : "1px solid var(--border-subtle)",
+                    backgroundColor: selected ? "#163a23" : "#161b22",
+                    color: selected ? "#3fb950" : "var(--text-secondary)",
+                  }}
+                  title={`Restrict front servo turn angle to ±${deg}°`}
+                >
+                  &plusmn;{deg}&deg;
+                </button>
+              );
+            })}
           </div>
         </div>
 

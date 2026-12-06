@@ -37,11 +37,13 @@ function App() {
 
   const isArmed = armingState === "ARMED";
   const [driveSpeed, setDriveSpeed] = useState(0.8);
+  const [steeringAngleLimit, setSteeringAngleLimit] = useState(45);
 
   const { activeKeys, activeMix } = useKeyboardDrive({
     isTabActive: true,
     isArmed,
     speedLimit: driveSpeed,
+    steeringLimit: steeringAngleLimit,
     onDriveIntent: sendDriveCommand,
     onLogEvent: addEvent,
   });
@@ -128,6 +130,8 @@ function App() {
           esp32LocomotionStatus={esp32LocomotionStatus}
           speedLimit={driveSpeed}
           onChangeSpeedLimit={setDriveSpeed}
+          steeringAngleLimit={steeringAngleLimit}
+          onChangeSteeringAngleLimit={setSteeringAngleLimit}
           wheelRpms={wheelRpms}
           wheelEncoders={wheelEncoders}
           wheelStates={wheelStates}

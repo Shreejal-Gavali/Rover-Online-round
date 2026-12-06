@@ -54,12 +54,36 @@ class CommandLifecycleManager:
             except Exception:
                 pass
 
+    async def _persist_drive_command_async(
+        self,
+        cmd: OperatorDriveCommand,
+        event: CommandLifecycleEvent,
+        initial_state: str,
+    ):
+        """Persist command creation and final dispatch state without blocking the real-time path."""
+        try:
+            await TelemetryRepository.record_command(
+                cmd_id=cmd.cmd_id,
+                target_subsystem="drive",
+                command_type=cmd.command_type,
+                payload_text=json.dumps(cmd.params.model_dump(mode="json")),
+                initial_state=initial_state,
+            )
+            await TelemetryRepository.update_command_lifecycle(
+                cmd_id=event.cmd_id,
+                new_state=event.current_state.value,
+                round_trip_latency_ms=event.round_trip_latency_ms,
+                error_details=event.error_details,
+                ack_timestamp=event.esp32_timestamp or event.pi_timestamp,
+            )
+        except Exception:
+            pass
+
     async def submit_drive_command(self, cmd: OperatorDriveCommand) -> tuple[bool, str, CommandLifecycleEvent]:
-        """Ingest, validate, and forward an operator high-level drive command."""
+        """Ingest, validate, and forward an operator high-level drive command with minimal latency."""
         safety_engine.record_operator_activity()
         now_str = datetime.now(timezone.utc).isoformat()
 
-        # 1. COMMAND_RECEIVED
         event = CommandLifecycleEvent(
             cmd_id=cmd.cmd_id,
             target_subsystem="drive",
@@ -68,27 +92,19 @@ class CommandLifecycleManager:
             client_timestamp=cmd.client_timestamp.isoformat(),
             backend_timestamp=now_str,
         )
-        await TelemetryRepository.record_command(
-            cmd_id=cmd.cmd_id,
-            target_subsystem="drive",
-            command_type=cmd.command_type,
-            payload_text=json.dumps(cmd.params.model_dump(mode="json")),
-            initial_state=CommandStateEnum.COMMAND_RECEIVED.value,
-        )
-        await self.broadcast_event(event)
 
-        # 2. COMMAND_VALIDATED
+        # 1. Fast in-memory safety validation (zero DB blocking prior to dispatch)
         allowed, reason = safety_engine.validate_command_allowed("drive")
         if not allowed:
             event.current_state = CommandStateEnum.REJECTED
             event.error_details = reason
             await self.broadcast_event(event)
+            asyncio.create_task(self._persist_drive_command_async(cmd, event, CommandStateEnum.REJECTED.value))
             return False, reason, event
 
         event.current_state = CommandStateEnum.COMMAND_VALIDATED
-        await self.broadcast_event(event)
 
-        # Track active command
+        # Track active command synchronously before awaiting dispatch
         self._active_commands[cmd.cmd_id] = {
             "cmd_id": cmd.cmd_id,
             "target": "drive",
@@ -99,7 +115,7 @@ class CommandLifecycleManager:
             "event": event,
         }
 
-        # 3. Forward to Pi 5 Gateway
+        # 2. Forward immediately to Pi 5 Gateway before any SQLite disk I/O
         if self._dispatch_to_pi_callback:
             packet = {
                 "message_type": "rover_command",
@@ -114,16 +130,26 @@ class CommandLifecycleManager:
                 if event.current_state in (CommandStateEnum.COMMAND_RECEIVED, CommandStateEnum.COMMAND_VALIDATED):
                     event.current_state = CommandStateEnum.PI_RECEIVED
                     event.pi_timestamp = datetime.now(timezone.utc).isoformat()
-                    await self.broadcast_event(event)
+                if self._broadcast_to_operator_callback:
+                    try:
+                        await self._broadcast_to_operator_callback({
+                            "message_type": "command_lifecycle",
+                            "data": event.model_dump(mode="json"),
+                        })
+                    except Exception:
+                        pass
+                asyncio.create_task(self._persist_drive_command_async(cmd, event, CommandStateEnum.COMMAND_RECEIVED.value))
             else:
                 event.current_state = CommandStateEnum.TIMED_OUT
                 event.error_details = "Failed to dispatch command to Pi 5 gateway (Wi-Fi link not available)."
                 await self.broadcast_event(event)
+                asyncio.create_task(self._persist_drive_command_async(cmd, event, CommandStateEnum.TIMED_OUT.value))
                 return False, event.error_details, event
         else:
             event.current_state = CommandStateEnum.TIMED_OUT
             event.error_details = "Pi gateway dispatcher offline."
             await self.broadcast_event(event)
+            asyncio.create_task(self._persist_drive_command_async(cmd, event, CommandStateEnum.TIMED_OUT.value))
             return False, event.error_details, event
 
         return True, "Command dispatched to Pi 5 gateway.", event

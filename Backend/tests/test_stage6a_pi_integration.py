@@ -455,3 +455,120 @@ def test_esp32_udp_heartbeat_tracker_validation():
     assert res2 is not None
     assert res2["sequence"] == 2
 
+
+# ---------------------------------------------------------------------------
+# Test 10: Option 2 Hybrid Steering + Front Servo Angle Limits & 0 deg Reset
+# ---------------------------------------------------------------------------
+@pytest.mark.anyio
+async def test_gateway_hybrid_steering_and_servo_reset():
+    """
+    Verify:
+    - HighLevelDriveParams accepts steering_angle_deg and steering_limit_deg.
+    - Pi gateway formats Option 2 gentle turns (~70% inner speed) + signed steer_deg.
+    - Straight drive (A/D released) sends steer_deg = 0 to reset front servo.
+    - STOP forwards STOP (which resets servo to 0 deg on ESP32).
+    """
+    import sys
+    from pathlib import Path
+    project_root = str(Path(__file__).resolve().parent.parent.parent)
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from RaspberryPi.gateway_client import handle_backend_message
+
+    params = HighLevelDriveParams(
+        intent=DriveIntentEnum.FORWARD,
+        linear_throttle=0.8,
+        angular_throttle=-0.65,
+        steering_angle_deg=-60,
+        steering_limit_deg=60,
+    )
+    assert params.steering_angle_deg == -60
+    assert params.steering_limit_deg == 60
+
+    sent_packets = []
+
+    class DummyTransport:
+        def is_closing(self):
+            return False
+
+        def sendto(self, data, addr):
+            sent_packets.append(data.decode("utf-8"))
+
+    ws = AsyncMock()
+    transport = DummyTransport()
+
+    # 1. Gentle left (W+A) with 60 deg restriction
+    await handle_backend_message(
+        {
+            "message_type": "rover_command",
+            "cmd_id": "cmd-1",
+            "target": "drive",
+            "command_type": "HIGH_LEVEL_DRIVE",
+            "params": params.model_dump(mode="json"),
+        },
+        ws,
+        transport,
+    )
+    assert sent_packets[-1] == "DRIVE:144:204:-60"
+
+    # 2. Release A (straight W) -> servo resets to 0 deg
+    await handle_backend_message(
+        {
+            "message_type": "rover_command",
+            "cmd_id": "cmd-2",
+            "target": "drive",
+            "command_type": "HIGH_LEVEL_DRIVE",
+            "params": {
+                "intent": "FORWARD",
+                "linear_throttle": 0.8,
+                "angular_throttle": 0.0,
+                "steering_angle_deg": 0,
+                "steering_limit_deg": 60,
+            },
+        },
+        ws,
+        transport,
+    )
+    assert sent_packets[-1] == "DRIVE:204:204:0"
+
+    # 3. Pivot right (D) at 180 deg test limit
+    await handle_backend_message(
+        {
+            "message_type": "rover_command",
+            "cmd_id": "cmd-3",
+            "target": "drive",
+            "command_type": "HIGH_LEVEL_DRIVE",
+            "params": {
+                "intent": "RIGHT",
+                "linear_throttle": 0.0,
+                "angular_throttle": 0.8,
+                "steering_angle_deg": 180,
+                "steering_limit_deg": 180,
+            },
+        },
+        ws,
+        transport,
+    )
+    assert sent_packets[-1] == "DRIVE:204:0:180"
+
+    # 4. STOP
+    await handle_backend_message(
+        {
+            "message_type": "rover_command",
+            "cmd_id": "cmd-4",
+            "target": "drive",
+            "command_type": "HIGH_LEVEL_DRIVE",
+            "params": {
+                "intent": "STOP",
+                "linear_throttle": 0.0,
+                "angular_throttle": 0.0,
+                "steering_angle_deg": 0,
+                "steering_limit_deg": 180,
+            },
+        },
+        ws,
+        transport,
+    )
+    assert sent_packets[-1] == "STOP"
+
+
