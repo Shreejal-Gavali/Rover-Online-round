@@ -28,7 +28,6 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
     hardwareDriveAuthorized,
     activeFault,
     modeContext,
-    dataSource,
     pi5Metrics,
     telemetryAgeSeconds,
     locomotionHeartbeatSeq,
@@ -39,40 +38,32 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
     events,
   } = state
 
-  const selectedMode = modeContext?.selected_mode
-    ? modeContext.selected_mode.toUpperCase()
-    : 'NOT REPORTED'
   const confirmedMode = modeContext?.confirmed_mode
     ? modeContext.confirmed_mode.toUpperCase()
-    : 'NOT CONFIRMED'
+    : '—'
 
   return (
     <>
-      {/* 1. Device Link Cards (3 Active Hardware Nodes — No Video, No Data Logger) */}
       <section className="gs-panel">
         <div className="gs-section-head">
-          <div>
-            <p className="gs-eyebrow">01 / HARDWARE CONNECTIVITY</p>
-            <h2>Active System Nodes</h2>
-          </div>
-          <span className="gs-meta-tag">DATA SOURCE: {dataSource.toUpperCase()}</span>
+          <h2>System Nodes</h2>
         </div>
 
         <div className="gs-grid-3">
           <div className="gs-panel-inset">
             <div className="gs-card-head">
-              <span className="gs-card-title">Raspberry Pi 5 Gateway</span>
+              <span className="gs-card-title">Raspberry Pi 5</span>
               <span className={`gs-status-badge ${pi5Status === 'CONNECTED' ? 'active' : 'muted'}`}>
                 <span className={`gs-dot ${pi5Status === 'CONNECTED' ? 'inverted' : linkDotClass(pi5Status)}`} />
                 {pi5Status}
               </span>
             </div>
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Host IP / Role</span>
-              <span className="gs-kv-val">10.42.0.1 • AP + Bridge</span>
+              <span className="gs-kv-label">Endpoint</span>
+              <span className="gs-kv-val">10.42.0.1</span>
             </div>
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Telemetry Age</span>
+              <span className="gs-kv-label">Age</span>
               <span className="gs-kv-val">
                 {typeof telemetryAgeSeconds === 'number' ? `${telemetryAgeSeconds.toFixed(1)} s` : '—'}
               </span>
@@ -81,7 +72,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
 
           <div className="gs-panel-inset">
             <div className="gs-card-head">
-              <span className="gs-card-title">ESP32 Locomotion (6-Wheel)</span>
+              <span className="gs-card-title">ESP32 Locomotion</span>
               <span className={`gs-status-badge ${locomotionStatus === 'CONNECTED' ? 'active' : 'muted'}`}>
                 <span className={`gs-dot ${locomotionStatus === 'CONNECTED' ? 'inverted' : linkDotClass(locomotionStatus)}`} />
                 {locomotionStatus}
@@ -89,17 +80,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Endpoint</span>
-              <span className="gs-kv-val">10.42.0.122 : UDP 4210</span>
+              <span className="gs-kv-val">10.42.0.122 : 4210</span>
             </div>
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Heartbeat Seq</span>
+              <span className="gs-kv-label">Seq</span>
               <span className="gs-kv-val">{locomotionHeartbeatSeq ?? '—'}</span>
             </div>
           </div>
 
           <div className="gs-panel-inset">
             <div className="gs-card-head">
-              <span className="gs-card-title">ESP32 Arm (3 Actuators)</span>
+              <span className="gs-card-title">ESP32 Arm</span>
               <span className={`gs-status-badge ${armStatus === 'CONNECTED' ? 'active' : 'muted'}`}>
                 <span className={`gs-dot ${armStatus === 'CONNECTED' ? 'inverted' : linkDotClass(armStatus)}`} />
                 {armStatus}
@@ -107,42 +98,41 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Endpoint</span>
-              <span className="gs-kv-val">10.42.0.x (DHCP) : UDP 4211</span>
+              <span className="gs-kv-val">DHCP : 4211</span>
             </div>
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Heartbeat Seq</span>
+              <span className="gs-kv-label">Seq</span>
               <span className="gs-kv-val">{armHeartbeatSeq ?? '—'}</span>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. Safety & Mode Context */}
       <section className="gs-grid-4">
         <div className="gs-panel">
-          <p className="gs-eyebrow">SOFTWARE ARMING</p>
+          <p className="gs-eyebrow">ARMING</p>
           <div className="gs-metric-big" style={{ marginTop: 8 }}>{armingState}</div>
-          <div className="gs-metric-sub">
-            {activeFault ? `Fault: ${activeFault}` : 'No latched fault'}
-          </div>
+          <div className="gs-metric-sub">{activeFault ?? 'Nominal'}</div>
         </div>
 
         <div className="gs-panel">
-          <p className="gs-eyebrow">SYSTEM MODE</p>
+          <p className="gs-eyebrow">MODE</p>
           <div className="gs-metric-big" style={{ marginTop: 8 }}>{systemMode}</div>
           <div className="gs-metric-sub">
-            HW Drive Auth: {hardwareDriveAuthorized ? 'ENABLED' : 'LOCKED'}
+            Drive Auth: {hardwareDriveAuthorized ? 'ON' : 'OFF'}
           </div>
         </div>
 
         <div className="gs-panel">
-          <p className="gs-eyebrow">CONTROL MODE CONTEXT</p>
+          <p className="gs-eyebrow">CONTROL</p>
           <div className="gs-metric-big" style={{ marginTop: 8, fontSize: 18 }}>{confirmedMode}</div>
-          <div className="gs-metric-sub">Selected: {selectedMode}</div>
+          <div className="gs-metric-sub">
+            Steer: {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+          </div>
         </div>
 
         <div className="gs-panel">
-          <p className="gs-eyebrow">PI 5 HOST HEALTH</p>
+          <p className="gs-eyebrow">PI 5 HOST</p>
           <div className="gs-metric-big" style={{ marginTop: 8 }}>
             {typeof pi5Metrics?.cpu_temp_c === 'number' ? `${pi5Metrics.cpu_temp_c.toFixed(1)} °C` : '—'}
           </div>
@@ -152,79 +142,66 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
         </div>
       </section>
 
-      {/* 3. Subsystem Live Summaries */}
       <section className="gs-grid-2">
         <div className="gs-panel">
           <div className="gs-section-head">
-            <div>
-              <p className="gs-eyebrow">SUBSYSTEM 01 • COMMANDED OUTPUT</p>
-              <h3>6-Wheel Locomotion Summary</h3>
-            </div>
+            <h3>Locomotion</h3>
             <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('locomotion')}>
-              OPEN TAB →
+              OPEN
             </button>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">Active Command</span>
+            <span className="gs-kv-label">Command</span>
             <span className="gs-kv-val">{commandedDrive.label}</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">Left Side (FL + ML + RL)</span>
-            <span className="gs-kv-val">{commandedDrive.leftPercent}% ({commandedDrive.leftPwm} PWM)</span>
+            <span className="gs-kv-label">Left (FL / ML / RL)</span>
+            <span className="gs-kv-val">{commandedDrive.leftPercent}% ({commandedDrive.leftPwm})</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">Right Side (FR + MR + RR)</span>
-            <span className="gs-kv-val">{commandedDrive.rightPercent}% ({commandedDrive.rightPwm} PWM)</span>
+            <span className="gs-kv-label">Right (FR / MR / RR)</span>
+            <span className="gs-kv-val">{commandedDrive.rightPercent}% ({commandedDrive.rightPwm})</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">Wheel Speed Sensors</span>
-            <span className="gs-kv-val">{Object.keys(state.wheelRpms).length > 0 ? 'LIVE TELEMETRY' : 'NO SENSOR FEEDBACK'}</span>
+            <span className="gs-kv-label">Steering Servo</span>
+            <span className="gs-kv-val">
+              {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+            </span>
           </div>
         </div>
 
         <div className="gs-panel">
           <div className="gs-section-head">
-            <div>
-              <p className="gs-eyebrow">SUBSYSTEM 02 • COMMANDED OUTPUT</p>
-              <h3>Robotic Arm Summary (3 Actuators)</h3>
-            </div>
+            <h3>Robotic Arm</h3>
             <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('arm')}>
-              OPEN TAB →
+              OPEN
             </button>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">A1 • Base Actuator (U/J)</span>
+            <span className="gs-kv-label">A1 • Base</span>
             <span className="gs-kv-val">{commandedArm.a1.action}</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">A2 • Elbow Actuator (I/K)</span>
+            <span className="gs-kv-label">A2 • Elbow</span>
             <span className="gs-kv-val">{commandedArm.a2.action}</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">A3 • Bucket Actuator (O/L)</span>
+            <span className="gs-kv-label">A3 • Bucket</span>
             <span className="gs-kv-val">{commandedArm.a3.action}</span>
-          </div>
-          <div className="gs-kv-row">
-            <span className="gs-kv-label">Position / Limit Feedback</span>
-            <span className="gs-kv-val">UNCALIBRATED (HOLD-TO-RUN)</span>
           </div>
         </div>
       </section>
 
-      {/* 4. Recent Activity */}
       <section className="gs-grid-2">
         <div className="gs-panel">
           <div className="gs-section-head">
-            <div>
-              <p className="gs-eyebrow">RECENT DISPATCHES</p>
-              <h3>Latest Commands ({commandHistory.length})</h3>
-            </div>
+            <h3>Recent Commands ({commandHistory.length})</h3>
             <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('logs')}>
-              VIEW ALL →
+              ALL
             </button>
           </div>
           {commandHistory.length === 0 ? (
-            <p className="gs-metric-sub">No commands recorded yet in Backend SQLite.</p>
+            <p className="gs-metric-sub">No commands.</p>
           ) : (
             <div className="gs-table-wrap">
               <table className="gs-table">
@@ -257,16 +234,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
 
         <div className="gs-panel">
           <div className="gs-section-head">
-            <div>
-              <p className="gs-eyebrow">MONITOR STREAM</p>
-              <h3>Recent System Events ({events.length})</h3>
-            </div>
+            <h3>Events ({events.length})</h3>
             <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('logs')}>
-              VIEW ALL →
+              ALL
             </button>
           </div>
           {events.length === 0 ? (
-            <p className="gs-metric-sub">Waiting for connection or state transitions.</p>
+            <p className="gs-metric-sub">No events.</p>
           ) : (
             <div className="gs-table-wrap">
               <table className="gs-table">

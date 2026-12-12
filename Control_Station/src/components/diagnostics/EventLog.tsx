@@ -23,30 +23,25 @@ export const EventLog: React.FC<EventLogProps> = ({ events, onClear }) => {
   };
 
   return (
-    <div className="event-log-container">
+    <div className="event-log-container bottom-logs-panel">
       <div className="event-log-header">
-        <div>
-          <span className="section-index">AUDIT TRAIL</span>
-          <h4>TIMESTAMPED APPLICATION EVENT LOG</h4>
-        </div>
+        <h4>SYSTEM LOGS</h4>
         <div className="log-actions">
-          <span className="event-count">{events.length} EVENTS</span>
+          <span className="event-count font-mono">{events.length} EVENTS</span>
           <button
             type="button"
             onClick={onClear}
             className="clear-log-btn"
             disabled={events.length === 0}
           >
-            CLEAR LOG
+            CLEAR
           </button>
         </div>
       </div>
 
       <div className="event-log-list" role="log" aria-live="polite">
         {events.length === 0 ? (
-          <div className="empty-log-msg">
-            No events recorded yet. System activity and telemetry events will appear here.
-          </div>
+          <div className="empty-log-msg">No events recorded.</div>
         ) : (
           events.map((evt) => (
             <div key={evt.id} className={`event-row severity-${evt.severity.toLowerCase()}`}>

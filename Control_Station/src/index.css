@@ -1,86 +1,51 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap");
 
-/* Global reset */
 * {
+  box-sizing: border-box;
   margin: 0;
   padding: 0;
-  box-sizing: border-box;
 }
 
-/* Root document */
 :root {
-  font-family: Inter, "Segoe UI", Arial, sans-serif;
-  color: #e8eaed;
-  background: #0b0d0f;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+  background-color: #060607;
+  color: #f4f4f5;
+  font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
 }
 
-/* HTML and body */
-html {
-  min-width: 320px;
+#root {
   min-height: 100%;
-  background: #0b0d0f;
 }
 
-body {
-  min-width: 320px;
-  min-height: 100vh;
-  background: #0b0d0f;
-}
-
-/* Form elements */
 button,
 input,
-textarea,
-select {
-  font: inherit;
+select,
+textarea {
+  font-family: inherit;
 }
 
-button {
-  cursor: pointer;
-}
-
-button:disabled {
-  cursor: not-allowed;
-}
-
-/* Remove default link styling */
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-/* Media elements */
-img,
-video,
-svg {
-  display: block;
-  max-width: 100%;
-}
-
-/* Scrollbar */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0d0f;
+  background: #0a0a0c;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #343a40;
-  border-radius: 10px;
+  background: #27272d;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #555d65;
-}
-
-/* Selection */
-::selection {
-  color: #ffffff;
-  background: #454d55;
+  background: #3f3f48;
 }

@@ -34,30 +34,25 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
 
   return (
     <>
-      {/* 1. Pi 5 System Resource Metrics */}
       <section className="gs-panel">
         <div className="gs-section-head">
-          <div>
-            <p className="gs-eyebrow">01 / RASPBERRY PI 5 LINUX KERNEL TELEMETRY</p>
-            <h2>Host Compute, Memory &amp; Storage</h2>
-          </div>
+          <h2>Raspberry Pi 5</h2>
           <span className={`gs-status-badge ${pi5Status === 'CONNECTED' ? 'active' : 'muted'}`}>
             <span className={`gs-dot ${pi5Status === 'CONNECTED' ? 'inverted' : 'off'}`} />
-            PI 5 GATEWAY: {pi5Status}
+            {pi5Status}
           </span>
         </div>
 
         <div className="gs-grid-4">
           <div className="gs-panel-inset">
-            <p className="gs-eyebrow">CPU TEMPERATURE</p>
+            <p className="gs-eyebrow">CPU TEMP</p>
             <div className="gs-metric-big" style={{ marginTop: 8 }}>
               {typeof pi5Metrics?.cpu_temp_c === 'number' ? `${pi5Metrics.cpu_temp_c.toFixed(1)} °C` : '—'}
             </div>
-            <div className="gs-metric-sub">/sys/class/thermal/thermal_zone0</div>
           </div>
 
           <div className="gs-panel-inset">
-            <p className="gs-eyebrow">CPU UTILIZATION</p>
+            <p className="gs-eyebrow">CPU LOAD</p>
             <div className="gs-metric-big" style={{ marginTop: 8 }}>
               {typeof pi5Metrics?.cpu_usage_percent === 'number' ? `${cpuUsage.toFixed(1)}%` : '—'}
             </div>
@@ -67,7 +62,7 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
           </div>
 
           <div className="gs-panel-inset">
-            <p className="gs-eyebrow">MEMORY (RAM)</p>
+            <p className="gs-eyebrow">MEMORY</p>
             <div className="gs-metric-big" style={{ marginTop: 8 }}>
               {typeof pi5Metrics?.ram_used_mb === 'number' && typeof pi5Metrics?.ram_total_mb === 'number'
                 ? `${Math.round(pi5Metrics.ram_used_mb)} / ${Math.round(pi5Metrics.ram_total_mb)} MB`
@@ -77,12 +72,12 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
               <div className="gs-bar-fill dim" style={{ width: `${Math.min(100, Math.max(0, ramPct))}%` }} />
             </div>
             <div className="gs-metric-sub">
-              {typeof pi5Metrics?.ram_percent === 'number' ? `${ramPct.toFixed(1)}% used` : '/proc/meminfo'}
+              {typeof pi5Metrics?.ram_percent === 'number' ? `${ramPct.toFixed(1)}%` : '—'}
             </div>
           </div>
 
           <div className="gs-panel-inset">
-            <p className="gs-eyebrow">DISK STORAGE (/)</p>
+            <p className="gs-eyebrow">DISK</p>
             <div className="gs-metric-big" style={{ marginTop: 8 }}>
               {typeof pi5Metrics?.disk_used_gb === 'number' && typeof pi5Metrics?.disk_total_gb === 'number'
                 ? `${pi5Metrics.disk_used_gb.toFixed(1)} / ${pi5Metrics.disk_total_gb.toFixed(1)} GB`
@@ -92,7 +87,7 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
               <div className="gs-bar-fill dim" style={{ width: `${Math.min(100, Math.max(0, diskPct))}%` }} />
             </div>
             <div className="gs-metric-sub">
-              {typeof pi5Metrics?.disk_free_gb === 'number' ? `${pi5Metrics.disk_free_gb.toFixed(1)} GB free` : 'shutil.disk_usage'}
+              {typeof pi5Metrics?.disk_free_gb === 'number' ? `${pi5Metrics.disk_free_gb.toFixed(1)} GB free` : '—'}
             </div>
           </div>
         </div>
@@ -100,19 +95,19 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
         <div className="gs-grid-3" style={{ marginTop: 14 }}>
           <div className="gs-panel-inset">
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Pi 5 Host Uptime</span>
+              <span className="gs-kv-label">Uptime</span>
               <span className="gs-kv-val">{formatUptime(pi5Metrics?.uptime_seconds)}</span>
             </div>
           </div>
           <div className="gs-panel-inset">
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Gateway Software Health</span>
+              <span className="gs-kv-label">Health</span>
               <span className="gs-kv-val">{pi5Metrics?.software_health ?? '—'}</span>
             </div>
           </div>
           <div className="gs-panel-inset">
             <div className="gs-kv-row">
-              <span className="gs-kv-label">Telemetry Freshness Age</span>
+              <span className="gs-kv-label">Age</span>
               <span className="gs-kv-val">
                 {typeof telemetryAgeSeconds === 'number' ? `${telemetryAgeSeconds.toFixed(2)} s` : '—'}
               </span>
@@ -121,14 +116,10 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
         </div>
       </section>
 
-      {/* 2. Network & Safety Architecture Map */}
       <section className="gs-panel">
         <div className="gs-section-head">
-          <div>
-            <p className="gs-eyebrow">02 / NETWORK TOPOLOGY &amp; TRANSPORT LINKS</p>
-            <h3>System Communication Matrix</h3>
-          </div>
-          <span className="gs-meta-tag">SSID: Rover-Control</span>
+          <h3>Network Links</h3>
+          <span className="gs-meta-tag">Rover-Control</span>
         </div>
 
         <div className="gs-table-wrap">
@@ -136,40 +127,34 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
             <thead>
               <tr>
                 <th>Node</th>
-                <th>Role</th>
-                <th>Transport / Endpoint</th>
-                <th>Link State</th>
+                <th>Endpoint</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>Ground Station UI</strong></td>
-                <td>Passive Monitoring Only</td>
+                <td><strong>Ground Station</strong></td>
                 <td className="gs-mono">{wsUrl}</td>
                 <td className="gs-mono">{backendWsStatus}</td>
               </tr>
               <tr>
-                <td><strong>Windows Backend</strong></td>
-                <td>FastAPI State, Safety &amp; SQLite</td>
-                <td className="gs-mono">{httpBaseUrl} (Mode: {systemMode} • Auth: {String(hardwareDriveAuthorized)})</td>
+                <td><strong>Backend</strong></td>
+                <td className="gs-mono">{httpBaseUrl} · {systemMode} · Auth {hardwareDriveAuthorized ? 'ON' : 'OFF'}</td>
                 <td className="gs-mono">{backendWsStatus}</td>
               </tr>
               <tr>
-                <td><strong>Raspberry Pi 5 Gateway</strong></td>
-                <td>Wi-Fi AP (10.42.0.1) &amp; UDP Bridge</td>
-                <td className="gs-mono">/ws/rover (Ubuntu 24.04)</td>
+                <td><strong>Raspberry Pi 5</strong></td>
+                <td className="gs-mono">10.42.0.1 · /ws/rover</td>
                 <td className="gs-mono">{pi5Status}</td>
               </tr>
               <tr>
                 <td><strong>ESP32 Locomotion</strong></td>
-                <td>6-Motor Differential Drive</td>
                 <td className="gs-mono">10.42.0.122 : UDP 4210</td>
                 <td className="gs-mono">{locomotionStatus}</td>
               </tr>
               <tr>
                 <td><strong>ESP32 Arm</strong></td>
-                <td>3-Actuator Linear Arm</td>
-                <td className="gs-mono">10.42.0.x (DHCP) : UDP 4211</td>
+                <td className="gs-mono">DHCP : UDP 4211</td>
                 <td className="gs-mono">{armStatus}</td>
               </tr>
             </tbody>

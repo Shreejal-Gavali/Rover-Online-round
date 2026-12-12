@@ -63,17 +63,17 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
     if (st === "FAULT") return "#f85149";
 
     const pwr = getSidePower(wheelName);
-    if (pwr > 0.5) return "#3fb950";     // Fast Forward
-    if (pwr > 0.01) return "#58a6ff";    // Slow Forward
-    if (pwr < -0.01) return "#d29922";   // Reverse
-    if (st === "RUNNING" || activeDirection) return "#3fb950";
+    if (pwr > 0.5) return "#22c55e";     // Fast Forward
+    if (pwr > 0.01) return "#ffffff";    // Slow Forward
+    if (pwr < -0.01) return "#d4d4d8";   // Reverse
+    if (st === "RUNNING" || activeDirection) return "#22c55e";
     return "#505a66";
   };
 
   return (
     <div className="rover-top-down-container">
       <div className="schematic-header">
-        <span className="schematic-title">CHASSIS ORIENTATION REFERENCE (6-WHEEL ROCKER-BOGIE)</span>
+        <span className="schematic-title">CHASSIS MONITOR</span>
         <span className="schematic-tag">TOP-DOWN</span>
       </div>
 
@@ -109,7 +109,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
 
           {/* Forward Direction Indicator */}
           <g transform="translate(170, 32)">
-            <polygon points="0,-10 -7,4 7,4" fill="#58a6ff" />
+            <polygon points="0,-10 -7,4 7,4" fill="#ffffff" />
             <text x="0" y="15" fill="#88939e" fontSize="9" textAnchor="middle" letterSpacing="1">
               FORWARD
             </text>
@@ -119,13 +119,13 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           <line x1="60" y1="65" x2="85" y2="155" stroke="#3d454f" strokeWidth="4" />
           <line x1="85" y1="155" x2="60" y2="160" stroke="#485361" strokeWidth="3" />
           <line x1="60" y1="160" x2="60" y2="255" stroke="#3d454f" strokeWidth="4" />
-          <circle cx="85" cy="155" r="5" fill="#2d333b" stroke="#58a6ff" strokeWidth="1.5" />
+          <circle cx="85" cy="155" r="5" fill="#18181c" stroke="#e4e4e7" strokeWidth="1.5" />
 
           {/* Rocker-Bogie Suspension Linkages (Right Side) */}
           <line x1="280" y1="65" x2="255" y2="155" stroke="#3d454f" strokeWidth="4" />
           <line x1="255" y1="155" x2="280" y2="160" stroke="#485361" strokeWidth="3" />
           <line x1="280" y1="160" x2="280" y2="255" stroke="#3d454f" strokeWidth="4" />
-          <circle cx="255" cy="155" r="5" fill="#2d333b" stroke="#58a6ff" strokeWidth="1.5" />
+          <circle cx="255" cy="155" r="5" fill="#18181c" stroke="#e4e4e7" strokeWidth="1.5" />
 
           {/* Transverse Crossbar & Differential Bar */}
           <line x1="85" y1="155" x2="255" y2="155" stroke="#2d333b" strokeWidth="3" strokeDasharray="4 2" />
@@ -146,7 +146,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="59" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FL</text>
           </g>
           {wheelRpms?.fl !== undefined && (
-            <text x="36" y="69" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.fl} rpm</text>
+            <text x="36" y="69" fill="#e4e4e7" fontSize="7" textAnchor="end">{wheelRpms.fl} rpm</text>
           )}
 
           {/* 2. Middle-Left (ML) */}
@@ -162,7 +162,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           />
           <text x="59" y="164" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">ML</text>
           {wheelRpms?.ml !== undefined && (
-            <text x="36" y="164" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.ml} rpm</text>
+            <text x="36" y="164" fill="#e4e4e7" fontSize="7" textAnchor="end">{wheelRpms.ml} rpm</text>
           )}
 
           {/* 3. Rear-Left (RL) */}
@@ -178,7 +178,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           />
           <text x="59" y="259" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">RL</text>
           {wheelRpms?.rl !== undefined && (
-            <text x="36" y="259" fill="#58a6ff" fontSize="7" textAnchor="end">{wheelRpms.rl} rpm</text>
+            <text x="36" y="259" fill="#e4e4e7" fontSize="7" textAnchor="end">{wheelRpms.rl} rpm</text>
           )}
 
           {/* 4. Front-Right (FR) - Steered by Front Servo */}
@@ -196,7 +196,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="281" y="69" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">FR</text>
           </g>
           {wheelRpms?.fr !== undefined && (
-            <text x="303" y="69" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.fr} rpm</text>
+            <text x="303" y="69" fill="#e4e4e7" fontSize="7" textAnchor="start">{wheelRpms.fr} rpm</text>
           )}
 
           {/* 5. Middle-Right (MR) */}
@@ -212,7 +212,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           />
           <text x="281" y="164" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">MR</text>
           {wheelRpms?.mr !== undefined && (
-            <text x="303" y="164" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.mr} rpm</text>
+            <text x="303" y="164" fill="#e4e4e7" fontSize="7" textAnchor="start">{wheelRpms.mr} rpm</text>
           )}
 
           {/* 6. Rear-Right (RR) */}
@@ -228,7 +228,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           />
           <text x="281" y="259" fill="#e6edf3" fontSize="8" fontWeight="bold" textAnchor="middle">RR</text>
           {wheelRpms?.rr !== undefined && (
-            <text x="303" y="259" fill="#58a6ff" fontSize="7" textAnchor="start">{wheelRpms.rr} rpm</text>
+            <text x="303" y="259" fill="#e4e4e7" fontSize="7" textAnchor="start">{wheelRpms.rr} rpm</text>
           )}
 
           {/* Main Chassis Body */}
@@ -278,7 +278,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             y1="65"
             x2="267"
             y2="65"
-            stroke={steerAngleDeg !== 0 ? "#58a6ff" : "#3d454f"}
+            stroke={steerAngleDeg !== 0 ? "#ffffff" : "#3d454f"}
             strokeWidth="2.5"
             strokeDasharray="4 2"
           />
@@ -286,8 +286,8 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             cx="170"
             cy="65"
             r="8"
-            fill="#161b22"
-            stroke={steerAngleDeg !== 0 ? "#3fb950" : "#58a6ff"}
+            fill="#141418"
+            stroke={steerAngleDeg !== 0 ? "#22c55e" : "#ffffff"}
             strokeWidth="2"
           />
           <line
@@ -295,7 +295,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             y1="65"
             x2={170 + Math.sin((visualWheelTilt * Math.PI) / 180) * 11}
             y2={65 - Math.cos((visualWheelTilt * Math.PI) / 180) * 11}
-            stroke={steerAngleDeg !== 0 ? "#3fb950" : "#58a6ff"}
+            stroke={steerAngleDeg !== 0 ? "#22c55e" : "#ffffff"}
             strokeWidth="2"
             strokeLinecap="round"
           />

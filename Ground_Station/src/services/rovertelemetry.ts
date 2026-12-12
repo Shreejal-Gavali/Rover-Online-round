@@ -95,6 +95,8 @@ export interface CommandedDriveState {
   label: string
   linearThrottle: number
   angularThrottle: number
+  steeringAngleDeg: number
+  steeringLimitDeg: number
   leftPwm: number
   rightPwm: number
   leftPercent: number
@@ -186,9 +188,11 @@ export function computeCommandedDriveFromPayload(
 ): CommandedDriveState {
   const idle: CommandedDriveState = {
     intent: 'STOP',
-    label: 'STOPPED (IDLE)',
+    label: 'IDLE',
     linearThrottle: 0,
     angularThrottle: 0,
+    steeringAngleDeg: 0,
+    steeringLimitDeg: 45,
     leftPwm: 0,
     rightPwm: 0,
     leftPercent: 0,
@@ -223,9 +227,21 @@ export function computeCommandedDriveFromPayload(
 
   const lin = Number(parsed.linear_throttle ?? 0) || 0
   const ang = Number(parsed.angular_throttle ?? 0) || 0
+  const steerLimit =
+    parsed.steering_limit_deg !== undefined && parsed.steering_limit_deg !== null
+      ? Math.max(0, Math.min(180, Number(parsed.steering_limit_deg) || 45))
+      : 45
+  const explicitSteer = parsed.steering_angle_deg
+
+  let steerDeg = 0
+  if (explicitSteer !== undefined && explicitSteer !== null) {
+    steerDeg = Math.round(Math.max(-180, Math.min(180, Number(explicitSteer) || 0)))
+  } else if (Math.abs(ang) >= 0.05) {
+    steerDeg = Math.round((ang > 0 ? 1 : -1) * steerLimit)
+  }
 
   if (intent === 'STOP' || (Math.abs(lin) < 0.01 && Math.abs(ang) < 0.01)) {
-    return idle
+    return { ...idle, steeringLimitDeg: steerLimit }
   }
 
   let leftPwm = 0
@@ -234,17 +250,17 @@ export function computeCommandedDriveFromPayload(
 
   if (Math.abs(lin) >= 0.05 && Math.abs(ang) >= 0.05) {
     const outerPwm = Math.round(Math.min(1, Math.abs(lin)) * 255)
-    const innerRatio = Math.max(0, 1 - Math.min(0.85, Math.abs(ang)))
+    const innerRatio = Math.max(0.55, 1 - 0.45 * Math.min(1, Math.abs(ang)))
     const innerPwm = Math.round(outerPwm * innerRatio)
     const sign = lin >= 0 ? 1 : -1
     if (ang < 0) {
       leftPwm = sign * innerPwm
       rightPwm = sign * outerPwm
-      label = sign > 0 ? 'GENTLE LEFT (W+A)' : 'REV LEFT (S+A)'
+      label = sign > 0 ? 'GENTLE LEFT' : 'REV LEFT'
     } else {
       leftPwm = sign * outerPwm
       rightPwm = sign * innerPwm
-      label = sign > 0 ? 'GENTLE RIGHT (W+D)' : 'REV RIGHT (S+D)'
+      label = sign > 0 ? 'GENTLE RIGHT' : 'REV RIGHT'
     }
   } else if (Math.abs(lin) >= 0.05) {
     const pwm = Math.round(Math.max(-1, Math.min(1, lin)) * 255)
@@ -269,11 +285,13 @@ export function computeCommandedDriveFromPayload(
     label,
     linearThrottle: lin,
     angularThrottle: ang,
+    steeringAngleDeg: steerDeg,
+    steeringLimitDeg: steerLimit,
     leftPwm,
     rightPwm,
     leftPercent: Math.round((leftPwm / 255) * 100),
     rightPercent: Math.round((rightPwm / 255) * 100),
-    active: leftPwm !== 0 || rightPwm !== 0,
+    active: leftPwm !== 0 || rightPwm !== 0 || steerDeg !== 0,
     timestampMs,
     cmdState,
   }
@@ -287,9 +305,11 @@ const DEFAULT_ARM_STATE: Record<'a1' | 'a2' | 'a3', CommandedArmActuatorState> =
 
 const DEFAULT_DRIVE_STATE: CommandedDriveState = {
   intent: 'STOP',
-  label: 'STOPPED (IDLE)',
+  label: 'IDLE',
   linearThrottle: 0,
   angularThrottle: 0,
+  steeringAngleDeg: 0,
+  steeringLimitDeg: 45,
   leftPwm: 0,
   rightPwm: 0,
   leftPercent: 0,

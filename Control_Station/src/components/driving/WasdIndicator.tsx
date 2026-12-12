@@ -136,25 +136,25 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
     ? activeMix?.label || activeKeys.map((k) => k.toUpperCase()).join("+")
     : null;
 
-  return (
-    <div className="wasd-indicator-panel">
-      <div className="wasd-header">
-        <span className="panel-sub-label">KEYBOARD TELEOPERATION (WASD)</span>
-        {isArmed ? (
-          <span
-            className="pill active"
-            style={{
-              backgroundColor: "#163a23",
-              color: "#3fb950",
-              border: "1px solid #238636",
-            }}
-          >
-            TRANSMISSION ACTIVE
-          </span>
-        ) : (
-          <span className="pill locked">TRANSMISSION INHIBITED (DISARMED)</span>
-        )}
-      </div>
+    return (
+      <div className="wasd-indicator-panel">
+        <div className="wasd-header">
+          <span className="panel-sub-label">WASD CONTROL</span>
+          {isArmed ? (
+            <span
+              className="pill active"
+              style={{
+                backgroundColor: "rgba(34, 197, 94, 0.14)",
+                color: "#22c55e",
+                border: "1px solid rgba(34, 197, 94, 0.45)",
+              }}
+            >
+              READY
+            </span>
+          ) : (
+            <span className="pill locked">DISARMED</span>
+          )}
+        </div>
 
       <div className="wasd-layout">
         {/* Top Row: W */}
@@ -226,27 +226,27 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
 
       <div className="wasd-status-bar">
         <div className="status-item">
-          <span className="label">COMMAND STATE:</span>
+          <span className="label">COMMAND:</span>
           {isArmed ? (
             currentLabel ? (
-              <strong style={{ color: "#3fb950" }}>
-                ACTIVE • {currentLabel}
+              <strong style={{ color: "#ffffff" }}>
+                {currentLabel}
               </strong>
             ) : (
-              <strong style={{ color: "#58a6ff" }}>ARMED (HOLD WASD OR W+A / W+D)</strong>
+              <strong style={{ color: "#22c55e" }}>READY</strong>
             )
           ) : (
-            <strong className="text-disabled">INHIBITED (DISARMED)</strong>
+            <strong className="text-disabled">DISARMED</strong>
           )}
         </div>
         <div className="status-item">
-          <span className="label">ACTIVE KEYS:</span>
-          <strong className="font-mono" style={{ color: currentLabel ? "#3fb950" : "inherit" }}>
+          <span className="label">KEYS:</span>
+          <strong className="font-mono" style={{ color: currentLabel ? "#ffffff" : "inherit" }}>
             {heldKey
-              ? `[MOUSE] ${heldKey.toUpperCase()}`
+              ? heldKey.toUpperCase()
               : activeKeys.length > 0
               ? activeKeys.map((k) => k.toUpperCase()).join(" + ")
-              : "NONE (IDLE)"}
+              : "IDLE"}
           </strong>
         </div>
       </div>

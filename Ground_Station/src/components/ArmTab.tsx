@@ -10,9 +10,8 @@ const ACTUATOR_META = [
     id: 'a1' as const,
     code: 'A1',
     name: 'Base Actuator',
-    joint: 'Base / Shoulder Joint',
-    keys: 'U (Extend) / J (Retract)',
-    driver: 'Driver 1 • Channel 1',
+    joint: 'Base / Shoulder',
+    driver: 'Driver 1 • Ch 1',
     pwmPin: 25,
     dirPin: 26,
   },
@@ -20,9 +19,8 @@ const ACTUATOR_META = [
     id: 'a2' as const,
     code: 'A2',
     name: 'Elbow Actuator',
-    joint: 'Elbow / Middle Joint',
-    keys: 'I (Extend) / K (Retract)',
-    driver: 'Driver 1 • Channel 2',
+    joint: 'Elbow',
+    driver: 'Driver 1 • Ch 2',
     pwmPin: 27,
     dirPin: 14,
   },
@@ -30,9 +28,8 @@ const ACTUATOR_META = [
     id: 'a3' as const,
     code: 'A3',
     name: 'Bucket Actuator',
-    joint: 'Bucket / End-Effector Joint',
-    keys: 'O (Extend) / L (Retract)',
-    driver: 'Driver 2 • Channel 1',
+    joint: 'Bucket',
+    driver: 'Driver 2 • Ch 1',
     pwmPin: 33,
     dirPin: 32,
   },
@@ -46,13 +43,10 @@ export const ArmTab: React.FC<ArmTabProps> = ({ state }) => {
     <>
       <section className="gs-panel">
         <div className="gs-section-head">
-          <div>
-            <p className="gs-eyebrow">01 / ROBOTIC ARM SUBSYSTEM (3× 12V LINEAR ACTUATORS)</p>
-            <h2>Arm Actuator Monitor (Hold-to-Run • Read-Only)</h2>
-          </div>
+          <h2>Robotic Arm</h2>
           <span className={`gs-status-badge ${isConnected ? 'active' : 'muted'}`}>
             <span className={`gs-dot ${isConnected ? 'inverted' : 'off'}`} />
-            ESP32 ARM: {armStatus}
+            {armStatus}
           </span>
         </div>
 
@@ -79,20 +73,16 @@ export const ArmTab: React.FC<ArmTabProps> = ({ state }) => {
                   <span className="gs-kv-val">{act.joint}</span>
                 </div>
                 <div className="gs-kv-row">
-                  <span className="gs-kv-label">CS Keybinds</span>
-                  <span className="gs-kv-val">{act.keys}</span>
-                </div>
-                <div className="gs-kv-row">
-                  <span className="gs-kv-label">ESP32 GPIOs</span>
+                  <span className="gs-kv-label">GPIOs</span>
                   <span className="gs-kv-val">PWM {act.pwmPin} / DIR {act.dirPin}</span>
                 </div>
                 <div className="gs-kv-row">
-                  <span className="gs-kv-label">Command State</span>
+                  <span className="gs-kv-label">State</span>
                   <span className="gs-kv-val">{cmd.cmdState}</span>
                 </div>
                 <div className="gs-kv-row">
-                  <span className="gs-kv-label">Measured Feedback</span>
-                  <span className="gs-kv-val">UNCALIBRATED (NO SENSORS)</span>
+                  <span className="gs-kv-label">Feedback</span>
+                  <span className="gs-kv-val">—</span>
                 </div>
               </article>
             )
@@ -101,49 +91,27 @@ export const ArmTab: React.FC<ArmTabProps> = ({ state }) => {
       </section>
 
       <section className="gs-panel">
-        <div className="gs-section-head">
-          <div>
-            <p className="gs-eyebrow">02 / ARM CONTROLLER PROTOCOL &amp; SAFETY</p>
-            <h3>ESP32 Arm Link Diagnostics</h3>
-          </div>
-          <span className="gs-meta-tag">ARMING: {armingState}</span>
-        </div>
-
-        <div className="gs-grid-2">
+        <div className="gs-grid-4">
           <div className="gs-panel-inset">
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Controller Identity</span>
-              <span className="gs-kv-val">esp32_arm</span>
-            </div>
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Network Addressing</span>
-              <span className="gs-kv-val">DHCP (10.42.0.x) • UDP 4211</span>
-            </div>
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Heartbeat Sequence</span>
-              <span className="gs-kv-val">{armHeartbeatSeq ?? '—'}</span>
-            </div>
+            <p className="gs-eyebrow">ENDPOINT</p>
+            <div className="gs-kv-val" style={{ marginTop: 6 }}>DHCP : UDP 4211</div>
           </div>
-
           <div className="gs-panel-inset">
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Stroke &amp; Speed Spec</span>
-              <span className="gs-kv-val">100 mm @ 7 mm/s (~14.3 s full)</span>
-            </div>
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Limit Switches</span>
-              <span className="gs-kv-val">NONE (Hold-to-Run Only)</span>
-            </div>
-            <div className="gs-kv-row">
-              <span className="gs-kv-label">Deadman Watchdog</span>
-              <span className="gs-kv-val">800 ms ESP32 / 150 ms CS Keepalive</span>
-            </div>
+            <p className="gs-eyebrow">HEARTBEAT SEQ</p>
+            <div className="gs-kv-val" style={{ marginTop: 6 }}>{armHeartbeatSeq ?? '—'}</div>
+          </div>
+          <div className="gs-panel-inset">
+            <p className="gs-eyebrow">ARMING</p>
+            <div className="gs-kv-val" style={{ marginTop: 6 }}>{armingState}</div>
+          </div>
+          <div className="gs-panel-inset">
+            <p className="gs-eyebrow">WATCHDOG</p>
+            <div className="gs-kv-val" style={{ marginTop: 6 }}>800 ms</div>
           </div>
         </div>
 
         {Object.keys(armJoints).length > 0 && (
           <div className="gs-panel-inset" style={{ marginTop: 14 }}>
-            <p className="gs-eyebrow" style={{ marginBottom: 8 }}>OPTIONAL JOINT TELEMETRY SAMPLES</p>
             {Object.entries(armJoints).map(([k, v]) => (
               <div className="gs-kv-row" key={k}>
                 <span className="gs-kv-label">{k}</span>

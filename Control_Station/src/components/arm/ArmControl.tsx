@@ -24,25 +24,22 @@ interface ArmControlProps {
 const ACTUATOR_CONFIGS = [
   {
     id: "a1" as const,
-    label: "ACTUATOR 1 (A1) • BASE ACTUATOR",
-    joint: "Base / Shoulder Joint",
-    description: "Extends/retracts linear drive to change base arm angle",
+    label: "A1 • BASE ACTUATOR",
+    joint: "Shoulder / Base",
     extendKey: "U",
     retractKey: "J",
   },
   {
     id: "a2" as const,
-    label: "ACTUATOR 2 (A2) • ELBOW ACTUATOR",
-    joint: "Elbow / Middle Joint",
-    description: "Extends/retracts linear drive to change elbow joint angle",
+    label: "A2 • ELBOW ACTUATOR",
+    joint: "Elbow Joint",
     extendKey: "I",
     retractKey: "K",
   },
   {
     id: "a3" as const,
-    label: "ACTUATOR 3 (A3) • BUCKET ACTUATOR",
-    joint: "Bucket / End-Effector Joint",
-    description: "Extends/retracts linear drive to change bucket angle",
+    label: "A3 • BUCKET ACTUATOR",
+    joint: "End-Effector",
     extendKey: "O",
     retractKey: "L",
   },
@@ -213,69 +210,28 @@ export const ArmControl: React.FC<ArmControlProps> = ({
     <div className="workspace-panel arm-workspace">
       {/* Workspace Header */}
       <div className="workspace-header">
-        <div className="title-group">
-          <span className="workspace-tag">WORKSPACE 02 • CONTROLLED MVP</span>
-          <h2>ROBOTIC ARM CONTROL (3 LINEAR ACTUATORS)</h2>
-        </div>
+        <h2>ROBOTIC ARM</h2>
         <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
           {isArmed ? (
             <span
               className="pill active"
               style={{
-                backgroundColor: "#0f2719",
-                color: "#3fb950",
-                border: "1px solid #1e4a2d",
+                backgroundColor: "rgba(34, 197, 94, 0.14)",
+                color: "#22c55e",
+                border: "1px solid rgba(34, 197, 94, 0.45)",
               }}
             >
-              HOLD-TO-RUN ACTIVE
+              ACTIVE
             </span>
           ) : (
-            <span className="pill locked">TRANSMISSION INHIBITED (DISARMED)</span>
+            <span className="pill locked">DISARMED</span>
           )}
         </div>
       </div>
 
-      <div className="arm-content" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-        {/* Hardware Baseline & Notice Banner */}
-        <div
-          style={{
-            background: "var(--bg-surface-elevated)",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: "6px",
-            padding: "10px 14px",
-            fontSize: "11px",
-            color: "var(--text-secondary)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "4px",
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong style={{ color: "var(--text-primary)" }}>
-              SPECIFICATION: 3x 12V Linear Actuators • 100mm Stroke @ 7 mm/s • 3 Drivers
-            </strong>
-            <span
-              style={{
-                fontSize: "10px",
-                padding: "2px 6px",
-                borderRadius: "3px",
-                background: "#2b2510",
-                color: "#e3b341",
-                border: "1px solid #594a1b",
-                fontWeight: 600,
-              }}
-            >
-              NO LIMIT SWITCHES (HOLD-TO-RUN ONLY)
-            </span>
-          </div>
-          <span style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
-            Actuators lack physical limit switches. Timed stroke ~14.3s. Movement strictly requires holding
-            the control button and stops immediately upon release or window focus loss.
-          </span>
-        </div>
-
+      <div className="arm-content">
         {/* 3 Independent Actuator Control Panels */}
-        <div className="actuators-grid" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div className="actuators-grid">
           {ACTUATOR_CONFIGS.map((act) => {
             const pointerAction = activeActions[act.id] || "STOP";
             const keyAction = keyboardActions?.[act.id] || "STOP";
@@ -286,23 +242,22 @@ export const ArmControl: React.FC<ArmControlProps> = ({
             return (
               <div
                 key={act.id}
-                className="actuator-card"
+                className={`actuator-card ${isExtending || isRetracting ? "is-moving" : ""}`}
                 style={{
                   background: "var(--bg-surface-elevated)",
                   border: isExtending
-                    ? "1px solid #1f6feb"
+                    ? "1px solid #ffffff"
                     : isRetracting
-                    ? "1px solid #d29922"
+                    ? "1px solid #d4d4d8"
                     : "1px solid var(--border-subtle)",
-                  borderRadius: "6px",
-                  padding: "14px 16px",
+                  borderRadius: "8px",
+                  padding: "11px 14px",
                   display: "flex",
                   flexDirection: "column",
-                  gap: "10px",
-                  transition: "border-color 0.15s ease",
+                  gap: "8px",
                 }}
               >
-                {/* Header row: ID, Joint Location, Status Badges */}
+                {/* Header row */}
                 <div
                   style={{
                     display: "flex",
@@ -316,115 +271,100 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     <h3
                       style={{
                         margin: 0,
-                        fontSize: "13px",
-                        fontWeight: 700,
-                        letterSpacing: "0.8px",
+                        fontSize: "15px",
+                        fontWeight: 800,
+                        letterSpacing: "0.7px",
                         color: "var(--text-primary)",
                       }}
                     >
                       {act.label}
                     </h3>
-                    <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-                      {act.joint} &bull; {act.description}
-                    </span>
                   </div>
 
                   <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                    {/* Controller Link */}
                     <span
+                      className="font-mono"
                       style={{
-                        fontSize: "9px",
-                        fontWeight: 600,
-                        padding: "2px 6px",
-                        borderRadius: "3px",
-                        background: isArmControllerConnected ? "#0f2719" : "#2b1212",
-                        color: isArmControllerConnected ? "var(--accent-green)" : "var(--accent-red)",
-                        border: `1px solid ${isArmControllerConnected ? "#1e4a2d" : "#592424"}`,
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        padding: "3px 9px",
+                        borderRadius: "4px",
+                        background: isArmControllerConnected ? "rgba(34, 197, 94, 0.12)" : "rgba(239, 68, 68, 0.12)",
+                        color: isArmControllerConnected ? "#22c55e" : "#ef4444",
+                        border: `1px solid ${isArmControllerConnected ? "rgba(34, 197, 94, 0.4)" : "rgba(239, 68, 68, 0.4)"}`,
                       }}
                     >
-                      {isArmControllerConnected ? "LINK: READY" : "LINK: UNATTACHED"}
+                      {isArmControllerConnected ? "READY" : "OFFLINE"}
                     </span>
 
-                    {/* Fault Status */}
-                    <span
-                      style={{
-                        fontSize: "9px",
-                        fontWeight: 600,
-                        padding: "2px 6px",
-                        borderRadius: "3px",
-                        background: activeFault ? "#2b1212" : "#171b1f",
-                        color: activeFault ? "var(--accent-red)" : "var(--text-secondary)",
-                        border: `1px solid ${activeFault ? "#592424" : "#2b333c"}`,
-                      }}
-                    >
-                      {activeFault ? `FAULT: ${activeFault}` : "FAULT: NONE"}
-                    </span>
+                    {activeFault && (
+                      <span
+                        className="font-mono"
+                        style={{
+                          fontSize: "9.5px",
+                          fontWeight: 600,
+                          padding: "2px 7px",
+                          borderRadius: "4px",
+                          background: "rgba(239, 68, 68, 0.12)",
+                          color: "#f87171",
+                          border: "1px solid rgba(239, 68, 68, 0.35)",
+                        }}
+                      >
+                        FAULT: {activeFault}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                {/* Status Bar: Movement State & Position Notice */}
+                {/* Live Movement Bar */}
                 <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    background: "var(--bg-surface)",
-                    padding: "8px 12px",
-                    borderRadius: "4px",
+                    background: "var(--bg-card)",
+                    padding: "7px 12px",
+                    borderRadius: "5px",
                     border: "1px solid var(--border-subtle)",
                     fontSize: "11px",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <span style={{ color: "var(--text-muted)", fontSize: "10px", fontWeight: 600 }}>
-                      MOVEMENT STATE:
-                    </span>
-                    <strong
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        color: isExtending
-                          ? "var(--accent-blue)"
-                          : isRetracting
-                          ? "var(--accent-amber)"
-                          : "var(--text-secondary)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "5px",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: "6px",
-                          height: "6px",
-                          borderRadius: "50%",
-                          backgroundColor: isExtending
-                            ? "var(--accent-blue)"
-                            : isRetracting
-                            ? "var(--accent-amber)"
-                            : "#484f58",
-                          display: "inline-block",
-                        }}
-                      />
-                      {currentAction === "EXTEND"
-                        ? "EXTENDING (PUSHING LINKAGE)"
-                        : currentAction === "RETRACT"
-                        ? "RETRACTING (PULLING LINKAGE)"
-                        : "STOPPED (IDLE)"}
-                    </strong>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ color: "var(--text-muted)", fontSize: "10px" }}>POSITION:</span>
+                  <span style={{ color: "var(--text-muted)", fontSize: "11.5px", fontWeight: 700 }}>
+                    STATE
+                  </span>
+                  <strong
+                    className="font-mono"
+                    style={{
+                      color: isExtending
+                        ? "#ffffff"
+                        : isRetracting
+                        ? "#d4d4d8"
+                        : "var(--text-secondary)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
                     <span
+                      className={isExtending || isRetracting ? "live-pulse-dot" : ""}
                       style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "10px",
-                        color: "var(--text-muted)",
+                        width: "7px",
+                        height: "7px",
+                        borderRadius: "50%",
+                        backgroundColor: isExtending
+                          ? "#ffffff"
+                          : isRetracting
+                          ? "#d4d4d8"
+                          : "#52525b",
+                        display: "inline-block",
                       }}
-                    >
-                      UNCALIBRATED (NO FEEDBACK)
-                    </span>
-                  </div>
+                    />
+                    {currentAction === "EXTEND"
+                      ? "EXTENDING"
+                      : currentAction === "RETRACT"
+                      ? "RETRACTING"
+                      : "IDLE"}
+                  </strong>
                 </div>
 
                 {/* Hold-to-Run Operator Controls */}
@@ -443,15 +383,15 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     onContextMenu={(e) => e.preventDefault()}
                     className={`control-btn ${!isArmed ? "disabled" : ""}`}
                     style={{
-                      background: isExtending ? "#1b3c66" : "var(--bg-card)",
-                      color: isExtending ? "#ffffff" : "#58a6ff",
-                      borderColor: isExtending ? "#388bfd" : "#1f6feb",
-                      boxShadow: isExtending ? "0 0 8px rgba(56, 139, 253, 0.4)" : "none",
+                      background: isExtending ? "#ffffff" : "var(--bg-card)",
+                      color: isExtending ? "#060607" : "#f4f4f5",
+                      borderColor: isExtending ? "#ffffff" : "var(--border-medium)",
+                      boxShadow: isExtending ? "0 0 12px rgba(255, 255, 255, 0.25)" : "none",
                       userSelect: "none",
                       touchAction: "none",
-                      padding: "12px 10px",
-                      fontSize: "12px",
-                      fontWeight: 700,
+                      padding: "12px 12px",
+                      fontSize: "14px",
+                      fontWeight: 800,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -477,15 +417,15 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     onContextMenu={(e) => e.preventDefault()}
                     className={`control-btn ${!isArmed ? "disabled" : ""}`}
                     style={{
-                      background: isRetracting ? "#4d3800" : "var(--bg-card)",
-                      color: isRetracting ? "#ffffff" : "var(--accent-amber)",
-                      borderColor: isRetracting ? "var(--accent-yellow)" : "var(--accent-amber)",
-                      boxShadow: isRetracting ? "0 0 8px rgba(210, 153, 34, 0.4)" : "none",
+                      background: isRetracting ? "#d4d4d8" : "var(--bg-card)",
+                      color: isRetracting ? "#060607" : "#d4d4d8",
+                      borderColor: isRetracting ? "#ffffff" : "var(--border-medium)",
+                      boxShadow: isRetracting ? "0 0 10px rgba(255, 255, 255, 0.2)" : "none",
                       userSelect: "none",
                       touchAction: "none",
-                      padding: "12px 10px",
-                      fontSize: "12px",
-                      fontWeight: 700,
+                      padding: "12px 12px",
+                      fontSize: "14px",
+                      fontWeight: 800,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",

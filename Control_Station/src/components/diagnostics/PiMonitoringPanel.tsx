@@ -54,10 +54,10 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
     cpuTempVal === null
       ? "var(--text-muted)"
       : cpuTempVal > 75
-      ? "#f85149"
+      ? "#ef4444"
       : cpuTempVal > 60
-      ? "#e3b341"
-      : "#3fb950";
+      ? "#d4d4d8"
+      : "#ffffff";
 
   return (
     <div
@@ -84,63 +84,23 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           paddingBottom: "10px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <span
-            style={{
-              fontSize: "10px",
-              fontWeight: 800,
-              backgroundColor: "#161a1e",
-              border: "1px solid #30363d",
-              borderRadius: "4px",
-              padding: "2px 8px",
-              color: "#58a6ff",
-              letterSpacing: "1px",
-            }}
-          >
-            HOST TELEMETRY
-          </span>
-          <h3
-            style={{
-              margin: 0,
-              fontSize: "13px",
-              fontWeight: 700,
-              letterSpacing: "1px",
-              color: "var(--text-primary)",
-            }}
-          >
-            RASPBERRY PI 5 SYSTEM MONITOR
-          </h3>
-          <span style={{ fontSize: "11px", color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-            Ubuntu 24.04 LTS &bull; Python 3.12.3 &bull; ws://10.42.0.136:8000/ws/rover
-          </span>
-        </div>
+        <h3
+          style={{
+            margin: 0,
+            fontSize: "13px",
+            fontWeight: 700,
+            letterSpacing: "1px",
+            color: "var(--text-primary)",
+          }}
+        >
+          RASPBERRY PI 5 HOST
+        </h3>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <span
-            style={{
-              fontSize: "10px",
-              fontWeight: 700,
-              backgroundColor: "#162319",
-              color: "#3fb950",
-              border: "1px solid #238636",
-              borderRadius: "4px",
-              padding: "2px 8px",
-            }}
-          >
-            ACTUATOR INTERLOCK: DEFAULT-DENY
-          </span>
-          <StatusBadge status={gatewayStatus} />
-        </div>
+        <StatusBadge status={gatewayStatus} />
       </div>
 
       {/* Grid of real Linux system metrics */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-          gap: "12px",
-        }}
-      >
+      <div className="pi-metrics-grid">
         {/* Metric 1: CPU Temperature */}
         <div
           style={{
@@ -151,13 +111,10 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            CPU TEMPERATURE
+            CPU TEMP
           </div>
-          <div style={{ fontSize: "20px", fontWeight: 800, color: tempColor, marginTop: "2px" }}>
+          <div className="font-mono" style={{ fontSize: "20px", fontWeight: 700, color: tempColor, marginTop: "2px" }}>
             {isConnected && cpuTempVal !== null ? `${cpuTempVal.toFixed(1)} °C` : "--"}
-          </div>
-          <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            {isConnected ? (cpuTempVal !== null && cpuTempVal > 75 ? "Warning: Hot" : "Thermal Zone 0 Nominal") : "Pi Offline"}
           </div>
         </div>
 
@@ -171,13 +128,10 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            CPU UTILIZATION
+            CPU LOAD
           </div>
-          <div style={{ fontSize: "20px", fontWeight: 800, color: "#58a6ff", marginTop: "2px" }}>
+          <div className="font-mono" style={{ fontSize: "20px", fontWeight: 700, color: "#ffffff", marginTop: "2px" }}>
             {isConnected && cpuUsageVal !== null ? `${cpuUsageVal.toFixed(1)} %` : "--"}
-          </div>
-          <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            /proc/stat Delta Sampling
           </div>
         </div>
 
@@ -191,15 +145,15 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            MEMORY (RAM)
+            MEMORY
           </div>
-          <div style={{ fontSize: "16px", fontWeight: 800, color: "#e6edf3", marginTop: "4px" }}>
+          <div className="font-mono" style={{ fontSize: "16px", fontWeight: 700, color: "var(--text-primary)", marginTop: "4px" }}>
             {isConnected && ramUsedVal !== null && ramTotalVal !== null
               ? `${Math.round(ramUsedVal)} / ${Math.round(ramTotalVal)} MB`
               : "--"}
           </div>
-          <div style={{ fontSize: "9px", color: "#58a6ff", marginTop: "2px" }}>
-            {isConnected && ramPercentVal !== null ? `${Math.round(ramPercentVal)}% Used` : "--"}
+          <div className="font-mono" style={{ fontSize: "10px", color: "#a1a1aa", marginTop: "2px" }}>
+            {isConnected && ramPercentVal !== null ? `${Math.round(ramPercentVal)}%` : "--"}
           </div>
         </div>
 
@@ -213,15 +167,15 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            DISK STORAGE (/)
+            DISK
           </div>
-          <div style={{ fontSize: "16px", fontWeight: 800, color: "#e6edf3", marginTop: "4px" }}>
+          <div className="font-mono" style={{ fontSize: "16px", fontWeight: 700, color: "var(--text-primary)", marginTop: "4px" }}>
             {isConnected && diskUsedVal !== null && diskTotalVal !== null
               ? `${diskUsedVal.toFixed(1)} / ${diskTotalVal.toFixed(1)} GB`
               : "--"}
           </div>
-          <div style={{ fontSize: "9px", color: "#58a6ff", marginTop: "2px" }}>
-            {isConnected && diskFreeVal !== null ? `${diskFreeVal.toFixed(1)} GB Free` : "--"}
+          <div className="font-mono" style={{ fontSize: "10px", color: "#a1a1aa", marginTop: "2px" }}>
+            {isConnected && diskFreeVal !== null ? `${diskFreeVal.toFixed(1)} GB free` : "--"}
           </div>
         </div>
 
@@ -235,13 +189,10 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            SYSTEM UPTIME
+            UPTIME
           </div>
-          <div style={{ fontSize: "16px", fontWeight: 800, color: "#3fb950", marginTop: "4px" }}>
+          <div className="font-mono" style={{ fontSize: "16px", fontWeight: 700, color: "#ffffff", marginTop: "4px" }}>
             {isConnected ? formatUptime(metrics?.uptimeSeconds) : "--"}
-          </div>
-          <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            /proc/uptime
           </div>
         </div>
 
@@ -255,17 +206,13 @@ export const PiMonitoringPanel: React.FC<PiMonitoringPanelProps> = ({
           }}
         >
           <div style={{ fontSize: "10px", color: "var(--text-secondary)", fontWeight: 600 }}>
-            GATEWAY HEALTH & AGE
+            LINK HEALTH
           </div>
-          <div style={{ fontSize: "16px", fontWeight: 800, color: isConnected ? "#3fb950" : isStale ? "#e3b341" : "#8b949e", marginTop: "4px" }}>
+          <div className="font-mono" style={{ fontSize: "16px", fontWeight: 700, color: isConnected ? "#22c55e" : isStale ? "#d4d4d8" : "#ef4444", marginTop: "4px" }}>
             {isConnected ? "HEALTHY" : isStale ? "STALE" : "OFFLINE"}
           </div>
-          <div style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-            {isConnected && ageSecVal !== null
-              ? `Age: ${ageSecVal.toFixed(1)}s`
-              : isConnected
-              ? "Live Heartbeat"
-              : "Awaiting Client"}
+          <div className="font-mono" style={{ fontSize: "10px", color: "var(--text-muted)", marginTop: "2px" }}>
+            {isConnected && ageSecVal !== null ? `${ageSecVal.toFixed(1)}s` : isConnected ? "LIVE" : "--"}
           </div>
         </div>
       </div>
