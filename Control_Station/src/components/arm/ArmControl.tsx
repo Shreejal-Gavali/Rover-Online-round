@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import type { DeviceConnectionStatus } from "../../types/status";
+import { ArmKinematic2D } from "./ArmKinematic2D";
 
 export type ArmAction = "EXTEND" | "RETRACT" | "STOP";
 
@@ -230,6 +231,15 @@ export const ArmControl: React.FC<ArmControlProps> = ({
       </div>
 
       <div className="arm-content">
+        <ArmKinematic2D
+          a1Action={keyboardActions?.a1 && keyboardActions.a1 !== "STOP" ? keyboardActions.a1 : activeActions.a1 || "STOP"}
+          a2Action={keyboardActions?.a2 && keyboardActions.a2 !== "STOP" ? keyboardActions.a2 : activeActions.a2 || "STOP"}
+          a3Action={keyboardActions?.a3 && keyboardActions.a3 !== "STOP" ? keyboardActions.a3 : activeActions.a3 || "STOP"}
+          isConnected={isArmControllerConnected}
+          hasFault={Boolean(activeFault)}
+          compact
+        />
+
         {/* 3 Independent Actuator Control Panels */}
         <div className="actuators-grid">
           {ACTUATOR_CONFIGS.map((act) => {
@@ -251,10 +261,10 @@ export const ArmControl: React.FC<ArmControlProps> = ({
                     ? "1px solid #d4d4d8"
                     : "1px solid var(--border-subtle)",
                   borderRadius: "8px",
-                  padding: "11px 14px",
+                  padding: "8px 12px",
                   display: "flex",
                   flexDirection: "column",
-                  gap: "8px",
+                  gap: "6px",
                 }}
               >
                 {/* Header row */}

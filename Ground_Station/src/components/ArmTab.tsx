@@ -1,8 +1,12 @@
 import React from 'react'
 import type { GroundStationState } from '../services/rovertelemetry'
+import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
+import { ArmKinematic2D } from './ArmKinematic2D'
+import { TelemetryChart } from './TelemetryChart'
 
 interface ArmTabProps {
   state: GroundStationState
+  history: GsTelemetryHistory
 }
 
 const ACTUATOR_META = [
@@ -35,7 +39,7 @@ const ACTUATOR_META = [
   },
 ]
 
-export const ArmTab: React.FC<ArmTabProps> = ({ state }) => {
+export const ArmTab: React.FC<ArmTabProps> = ({ state, history }) => {
   const { armStatus, armHeartbeatSeq, armingState, commandedArm, armJoints } = state
   const isConnected = armStatus === 'CONNECTED'
 
@@ -48,6 +52,26 @@ export const ArmTab: React.FC<ArmTabProps> = ({ state }) => {
             <span className={`gs-dot ${isConnected ? 'inverted' : 'off'}`} />
             {armStatus}
           </span>
+        </div>
+
+        <div className="gs-grid-2" style={{ marginBottom: 14 }}>
+          <ArmKinematic2D
+            a1Action={commandedArm.a1.action}
+            a2Action={commandedArm.a2.action}
+            a3Action={commandedArm.a3.action}
+            isConnected={isConnected}
+          />
+          <TelemetryChart
+            title="ACTUATOR DUTY & ACTIVITY"
+            subtitle="Live % of actuators driven"
+            unit="%"
+            minY={0}
+            maxY={100}
+            height={210}
+            series={[
+              { label: 'ARM DUTY', data: history.armPct, color: '#ffffff' },
+            ]}
+          />
         </div>
 
         <div className="gs-grid-3">

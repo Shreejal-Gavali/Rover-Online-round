@@ -1,8 +1,12 @@
 import React from 'react'
 import type { GroundStationState, WheelKey } from '../services/rovertelemetry'
+import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
+import { RockerBogie3D } from './RockerBogie3D'
+import { TelemetryChart } from './TelemetryChart'
 
 interface LocomotionTabProps {
   state: GroundStationState
+  history: GsTelemetryHistory
 }
 
 interface WheelMeta {
@@ -30,7 +34,7 @@ function wheelCmdLabel(pwm: number): string {
   return pwm > 0 ? `FWD ${pct}% (${pwm})` : `REV ${pct}% (${pwm})`
 }
 
-export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state }) => {
+export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state, history }) => {
   const {
     locomotionStatus,
     locomotionHeartbeatSeq,
@@ -43,51 +47,6 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state }) => {
   } = state
 
   const isConnected = locomotionStatus === 'CONNECTED'
-  const steerVisualDeg = Math.max(-35, Math.min(35, commandedDrive.steeringAngleDeg))
-
-  const renderWheelSvg = (
-    x: number,
-    y: number,
-    label: string,
-    pwm: number,
-    measuredState?: string,
-    tiltDeg = 0,
-  ) => {
-    const active = pwm !== 0
-    const fault = measuredState === 'FAULT'
-    const fill = fault ? '#27272a' : active ? '#ffffff' : '#18181b'
-    const textCol = fault ? '#ffffff' : active ? '#070708' : '#a1a1aa'
-    const stroke = fault ? '#ffffff' : active ? '#ffffff' : '#3f3f46'
-    const cx = x + 19
-    const cy = y + 26
-
-    return (
-      <g key={label} transform={tiltDeg !== 0 ? `rotate(${tiltDeg} ${cx} ${cy})` : undefined}>
-        <rect
-          x={x}
-          y={y}
-          width={38}
-          height={52}
-          rx={6}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={fault ? 2 : 1.5}
-          strokeDasharray={fault ? '4 2' : undefined}
-        />
-        <text
-          x={cx}
-          y={y + 30}
-          textAnchor="middle"
-          fill={textCol}
-          fontSize="11"
-          fontWeight="700"
-          fontFamily="IBM Plex Mono, monospace"
-        >
-          {label}
-        </text>
-      </g>
-    )
-  }
 
   return (
     <>
@@ -101,46 +60,14 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state }) => {
         </div>
 
         <div className="gs-loco-split">
-          <div className="gs-panel-inset" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <svg viewBox="0 0 260 280" width="240" height="260" aria-label="6-wheel chassis">
-              <polygon points="130,8 122,22 138,22" fill={commandedDrive.active ? '#ffffff' : '#52525b'} />
-              <text x="130" y="34" textAnchor="middle" fill="#a1a1aa" fontSize="9" fontFamily="IBM Plex Mono, monospace">
-                FRONT
-              </text>
-
-              <rect x="68" y="44" width="124" height="202" rx="10" fill="#101012" stroke="#3f3f46" strokeWidth="1.5" />
-
-              <line x1="48" y1="74" x2="212" y2="74" stroke="#3f3f46" strokeWidth="2" />
-              <line x1="48" y1="145" x2="212" y2="145" stroke="#3f3f46" strokeWidth="2" />
-              <line x1="48" y1="216" x2="212" y2="216" stroke="#3f3f46" strokeWidth="2" />
-
-              {renderWheelSvg(20, 48, 'FL', commandedDrive.leftPwm, wheelStates.fl, steerVisualDeg)}
-              {renderWheelSvg(20, 119, 'ML', commandedDrive.leftPwm, wheelStates.ml)}
-              {renderWheelSvg(20, 190, 'RL', commandedDrive.leftPwm, wheelStates.rl)}
-
-              {renderWheelSvg(202, 48, 'FR', commandedDrive.rightPwm, wheelStates.fr, steerVisualDeg)}
-              {renderWheelSvg(202, 119, 'MR', commandedDrive.rightPwm, wheelStates.mr)}
-              {renderWheelSvg(202, 190, 'RR', commandedDrive.rightPwm, wheelStates.rr)}
-
-              <text x="100" y="138" textAnchor="middle" fill="#71717a" fontSize="9" fontFamily="IBM Plex Mono, monospace">
-                LEFT
-              </text>
-              <text x="100" y="155" textAnchor="middle" fill="#ffffff" fontSize="13" fontWeight="700" fontFamily="IBM Plex Mono, monospace">
-                {commandedDrive.leftPercent}%
-              </text>
-
-              <text x="160" y="138" textAnchor="middle" fill="#71717a" fontSize="9" fontFamily="IBM Plex Mono, monospace">
-                RIGHT
-              </text>
-              <text x="160" y="155" textAnchor="middle" fill="#ffffff" fontSize="13" fontWeight="700" fontFamily="IBM Plex Mono, monospace">
-                {commandedDrive.rightPercent}%
-              </text>
-
-              <text x="130" y="268" textAnchor="middle" fill="#a1a1aa" fontSize="10" fontFamily="IBM Plex Mono, monospace">
-                {commandedDrive.label} • {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
-              </text>
-            </svg>
-          </div>
+          <RockerBogie3D
+            locomotionStatus={locomotionStatus}
+            leftPower={commandedDrive.leftPwm / 255}
+            rightPower={commandedDrive.rightPwm / 255}
+            steerAngleDeg={commandedDrive.steeringAngleDeg}
+            wheelStates={wheelStates}
+            activeDirection={commandedDrive.label}
+          />
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="gs-grid-4">
@@ -166,6 +93,18 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state }) => {
                 <div className="gs-metric-sub">GPIO 4 • ±{commandedDrive.steeringLimitDeg}°</div>
               </div>
             </div>
+
+            <TelemetryChart
+              title="DRIVE POWER & STEERING TREND"
+              unit=""
+              minY={0}
+              maxY={100}
+              height={95}
+              series={[
+                { label: 'L%', data: history.leftPct, color: '#ffffff' },
+                { label: 'R%', data: history.rightPct, color: '#a1a1aa', dashed: true },
+              ]}
+            />
 
             <div className="gs-panel-inset">
               <div className="gs-grid-2">

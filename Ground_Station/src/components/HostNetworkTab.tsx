@@ -1,8 +1,11 @@
 import React from 'react'
 import type { GroundStationState } from '../services/rovertelemetry'
+import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
+import { TelemetryChart } from './TelemetryChart'
 
 interface HostNetworkTabProps {
   state: GroundStationState
+  history: GsTelemetryHistory
 }
 
 function formatUptime(sec?: number): string {
@@ -14,7 +17,7 @@ function formatUptime(sec?: number): string {
   return `${h}h ${m}m ${rem}s`
 }
 
-export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
+export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state, history }) => {
   const {
     pi5Status,
     pi5Metrics,
@@ -113,6 +116,41 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state }) => {
               </span>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="gs-panel">
+        <div className="gs-section-head">
+          <h3>Raspberry Pi 5 Health Graphs</h3>
+          <span className="gs-meta-tag">LIVE METRIC TRENDS</span>
+        </div>
+
+        <div className="gs-grid-3">
+          <TelemetryChart
+            title="CPU TEMPERATURE"
+            subtitle="Thermal Zone 0"
+            unit="°C"
+            minY={20}
+            maxY={95}
+            threshold={{ value: 75, label: '75°C WARN' }}
+            series={[{ label: 'TEMP', data: history.cpuTemp, color: '#ffffff' }]}
+          />
+          <TelemetryChart
+            title="CPU UTILIZATION"
+            subtitle="/proc/stat usage"
+            unit="%"
+            minY={0}
+            maxY={100}
+            series={[{ label: 'CPU', data: history.cpuUsage, color: '#ffffff' }]}
+          />
+          <TelemetryChart
+            title="MEMORY (RAM)"
+            subtitle="System RAM utilization"
+            unit="%"
+            minY={0}
+            maxY={100}
+            series={[{ label: 'RAM', data: history.ramPct, color: '#d4d4d8' }]}
+          />
         </div>
       </section>
 

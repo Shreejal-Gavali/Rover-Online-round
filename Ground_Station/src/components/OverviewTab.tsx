@@ -1,8 +1,11 @@
 import React from 'react'
 import type { GroundStationState, LinkStatus } from '../services/rovertelemetry'
+import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
+import { TelemetryChart } from './TelemetryChart'
 
 interface OverviewTabProps {
   state: GroundStationState
+  history: GsTelemetryHistory
   onSelectTab: (tab: 'overview' | 'locomotion' | 'arm' | 'host' | 'logs') => void
 }
 
@@ -18,7 +21,7 @@ function fmtTime(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString()
 }
 
-export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) => {
+export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSelectTab }) => {
   const {
     pi5Status,
     locomotionStatus,
@@ -263,6 +266,47 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, onSelectTab }) 
               </table>
             </div>
           )}
+        </div>
+      </section>
+      <section className="gs-grid-2">
+        <div className="gs-panel">
+          <div className="gs-section-head">
+            <h3>Overall Drive Performance</h3>
+            <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('locomotion')}>
+              LOCOMOTION
+            </button>
+          </div>
+          <TelemetryChart
+            title="WHEEL BANK POWER (LEFT vs RIGHT)"
+            unit="%"
+            minY={0}
+            maxY={100}
+            height={120}
+            series={[
+              { label: 'LEFT', data: history.leftPct, color: '#ffffff' },
+              { label: 'RIGHT', data: history.rightPct, color: '#a1a1aa', dashed: true },
+            ]}
+          />
+        </div>
+
+        <div className="gs-panel">
+          <div className="gs-section-head">
+            <h3>System &amp; Arm Load</h3>
+            <button type="button" className="gs-filter-btn" onClick={() => onSelectTab('host')}>
+              PI 5 HEALTH
+            </button>
+          </div>
+          <TelemetryChart
+            title="CPU LOAD & ARM ACTUATION"
+            unit="%"
+            minY={0}
+            maxY={100}
+            height={120}
+            series={[
+              { label: 'PI CPU', data: history.cpuUsage, color: '#ffffff' },
+              { label: 'ARM', data: history.armPct, color: '#a1a1aa', dashed: true },
+            ]}
+          />
         </div>
       </section>
     </>

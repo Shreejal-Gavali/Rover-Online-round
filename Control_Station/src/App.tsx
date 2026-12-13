@@ -1,13 +1,16 @@
 import "./App.css";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionAndLogService } from "./services/rovertelemetry";
-import { useKeyboardDrive } from "./hooks/useKeyboardDrive";
+import { useKeyboardDrive, computeSidePowers, type DriveIntent } from "./hooks/useKeyboardDrive";
 import { useKeyboardArm } from "./hooks/useKeyboardArm";
 import { Header } from "./components/common/Header";
 import { LoadingScreen } from "./components/common/LoadingScreen";
 import { LocomotionControl } from "./components/driving/LocomotionControl";
 import { ArmControl } from "./components/arm/ArmControl";
 import { EventLog } from "./components/diagnostics/EventLog";
+import { TelemetryChart } from "./components/diagnostics/TelemetryChart";
+
+const MAX_HISTORY_POINTS = 32;
 
 function App() {
   const {
@@ -57,6 +60,64 @@ function App() {
     onSendArmCommand: sendArmCommand,
     onLogEvent: addEvent,
   });
+
+  const [perfHistory, setPerfHistory] = useState<{
+    leftPct: number[];
+    rightPct: number[];
+    steerAbs: number[];
+    armPct: number[];
+  }>(() => ({
+    leftPct: Array(16).fill(0),
+    rightPct: Array(16).fill(0),
+    steerAbs: Array(16).fill(0),
+    armPct: Array(16).fill(0),
+  }));
+
+  const sampleRef = useRef({ leftPct: 0, rightPct: 0, steerAbs: 0, armPct: 0 });
+
+  useEffect(() => {
+    const intent: DriveIntent = activeMix
+      ? activeMix.label === "STOP"
+        ? "STOP"
+        : activeMix.linearThrottle > 0
+        ? "FORWARD"
+        : activeMix.linearThrottle < 0
+        ? "REVERSE"
+        : activeMix.angularThrottle < 0
+        ? "LEFT"
+        : activeMix.angularThrottle > 0
+        ? "RIGHT"
+        : "STOP"
+      : "STOP";
+    const powers = computeSidePowers(
+      intent,
+      activeMix?.linearThrottle ?? 0,
+      activeMix?.angularThrottle ?? 0
+    );
+    const activeArmCount = (["a1", "a2", "a3"] as const).filter(
+      (k) => keyboardActions[k] !== "STOP"
+    ).length;
+
+    sampleRef.current = {
+      leftPct: Math.round(Math.abs(powers.left) * 100),
+      rightPct: Math.round(Math.abs(powers.right) * 100),
+      steerAbs: Math.abs(activeMix?.steeringAngleDeg ?? 0),
+      armPct: Math.round((activeArmCount / 3) * 100),
+    };
+  }, [activeMix, keyboardActions]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const s = sampleRef.current;
+      setPerfHistory((prev) => ({
+        leftPct: [...prev.leftPct.slice(-(MAX_HISTORY_POINTS - 1)), s.leftPct],
+        rightPct: [...prev.rightPct.slice(-(MAX_HISTORY_POINTS - 1)), s.rightPct],
+        steerAbs: [...prev.steerAbs.slice(-(MAX_HISTORY_POINTS - 1)), s.steerAbs],
+        armPct: [...prev.armPct.slice(-(MAX_HISTORY_POINTS - 1)), s.armPct],
+      }));
+    }, 650);
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <div className={`app-shell four-panel-shell ${bootDone ? "is-revealed" : "is-waiting"}`}>
@@ -110,9 +171,35 @@ function App() {
         </div>
       </main>
 
-      {/* PANEL 4: BOTTOM FULL-WIDTH LOGS TAB */}
-      <section className="cs-drop-panel drop-4 bottom-logs-slot" aria-label="System Logs">
-        <EventLog events={events} onClear={clearEvents} />
+      {/* PANEL 4: BOTTOM FULL-WIDTH LOGS + PERFORMANCE GRAPHS */}
+      <section className="cs-drop-panel drop-4 bottom-logs-slot" aria-label="System Logs and Performance">
+        <div className="bottom-panel-split">
+          <EventLog events={events} onClear={clearEvents} />
+          <div className="bottom-charts-col">
+            <TelemetryChart
+              title="DRIVE OUTPUT"
+              unit="%"
+              minY={0}
+              maxY={100}
+              height={66}
+              series={[
+                { label: "L", data: perfHistory.leftPct, color: "#22c55e" },
+                { label: "R", data: perfHistory.rightPct, color: "#ffffff" },
+              ]}
+            />
+            <TelemetryChart
+              title="STEER & ARM LOAD"
+              unit=""
+              minY={0}
+              maxY={100}
+              height={66}
+              series={[
+                { label: "ARM%", data: perfHistory.armPct, color: "#ffffff" },
+                { label: "STEER°", data: perfHistory.steerAbs, color: "#a1a1aa" },
+              ]}
+            />
+          </div>
+        </div>
       </section>
     </div>
   );

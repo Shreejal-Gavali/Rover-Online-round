@@ -1,17 +1,25 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import './App.css'
 import { useGroundStationTelemetry } from './services/rovertelemetry'
+import { useTelemetryHistory } from './hooks/useTelemetryHistory'
 import { OverviewTab } from './components/OverviewTab'
 import { LocomotionTab } from './components/LocomotionTab'
 import { ArmTab } from './components/ArmTab'
 import { HostNetworkTab } from './components/HostNetworkTab'
 import { LogsTab } from './components/LogsTab'
+import { LoadingScreen } from './components/LoadingScreen'
 
 type TabId = 'overview' | 'locomotion' | 'arm' | 'host' | 'logs'
 
 function App() {
   const [activeTab, setActiveTab] = useState<TabId>('overview')
+  const [bootDone, setBootDone] = useState(false)
   const state = useGroundStationTelemetry()
+  const history = useTelemetryHistory(state)
+
+  const handleLoaderComplete = useCallback(() => {
+    setBootDone(true)
+  }, [])
 
   const lastUpdateLabel = state.lastMessageTime
     ? new Date(state.lastMessageTime).toLocaleTimeString()
@@ -56,8 +64,9 @@ function App() {
   ]
 
   return (
-    <div className="gs-shell">
-      <header className="gs-topbar">
+    <div className={`gs-shell ${bootDone ? 'is-revealed' : 'is-waiting'}`}>
+      <LoadingScreen onComplete={handleLoaderComplete} />
+      <header className="gs-topbar gs-drop-panel gs-drop-1">
         <div className="gs-brand">
           <div className="gs-brand-mark">GS</div>
           <div>
@@ -87,7 +96,7 @@ function App() {
         </div>
       </header>
 
-      <div className="gs-tabbar-wrap">
+      <div className="gs-tabbar-wrap gs-drop-panel gs-drop-2">
         <nav className="gs-tabbar" aria-label="Ground Station Tabs">
           {tabs.map((tab) => (
             <button
@@ -103,17 +112,17 @@ function App() {
         </nav>
       </div>
 
-      <main className="gs-main">
+      <main key={activeTab} className="gs-main">
         {state.activeFault && (
           <div className="gs-banner" style={{ borderColor: '#ffffff', color: '#ffffff' }}>
             <strong>SAFETY FAULT: {state.activeFault}</strong>
           </div>
         )}
 
-        {activeTab === 'overview' && <OverviewTab state={state} onSelectTab={setActiveTab} />}
-        {activeTab === 'locomotion' && <LocomotionTab state={state} />}
-        {activeTab === 'arm' && <ArmTab state={state} />}
-        {activeTab === 'host' && <HostNetworkTab state={state} />}
+        {activeTab === 'overview' && <OverviewTab state={state} history={history} onSelectTab={setActiveTab} />}
+        {activeTab === 'locomotion' && <LocomotionTab state={state} history={history} />}
+        {activeTab === 'arm' && <ArmTab state={state} history={history} />}
+        {activeTab === 'host' && <HostNetworkTab state={state} history={history} />}
         {activeTab === 'logs' && <LogsTab state={state} />}
       </main>
     </div>
