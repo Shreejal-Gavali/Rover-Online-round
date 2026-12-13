@@ -68,6 +68,7 @@
 .gs-shell.is-waiting .gs-drop-panel,
 .gs-shell.is-waiting .gs-main > .gs-panel,
 .gs-shell.is-waiting .gs-main > section > .gs-panel,
+.gs-shell.is-waiting .gs-main > section > .gs-hero-stats > .gs-panel,
 .gs-shell.is-waiting .gs-main > .gs-banner {
   opacity: 0;
   transform: translate3d(0, -108vh, 0);
@@ -76,6 +77,7 @@
 .gs-shell.is-revealed .gs-drop-panel,
 .gs-shell.is-revealed .gs-main > .gs-panel,
 .gs-shell.is-revealed .gs-main > section > .gs-panel,
+.gs-shell.is-revealed .gs-main > section > .gs-hero-stats > .gs-panel,
 .gs-shell.is-revealed .gs-main > .gs-banner {
   animation: gsSkyDropBounce 1.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -93,18 +95,21 @@
   animation-delay: 620ms;
 }
 
-/* Home page row 2 (4 metric cards) */
-.gs-shell.is-revealed .gs-main > section:nth-child(2) > .gs-panel:nth-child(1) {
-  animation-delay: 780ms;
+/* Home page row 2 (Hero Camera Feed + 4 Status Cards) */
+.gs-shell.is-revealed .gs-main > .gs-overview-hero > .gs-panel {
+  animation-delay: 760ms;
 }
-.gs-shell.is-revealed .gs-main > section:nth-child(2) > .gs-panel:nth-child(2) {
-  animation-delay: 900ms;
+.gs-shell.is-revealed .gs-main > .gs-overview-hero > .gs-hero-stats > .gs-panel:nth-child(1) {
+  animation-delay: 880ms;
 }
-.gs-shell.is-revealed .gs-main > section:nth-child(2) > .gs-panel:nth-child(3) {
-  animation-delay: 1020ms;
+.gs-shell.is-revealed .gs-main > .gs-overview-hero > .gs-hero-stats > .gs-panel:nth-child(2) {
+  animation-delay: 980ms;
 }
-.gs-shell.is-revealed .gs-main > section:nth-child(2) > .gs-panel:nth-child(4) {
-  animation-delay: 1140ms;
+.gs-shell.is-revealed .gs-main > .gs-overview-hero > .gs-hero-stats > .gs-panel:nth-child(3) {
+  animation-delay: 1080ms;
+}
+.gs-shell.is-revealed .gs-main > .gs-overview-hero > .gs-hero-stats > .gs-panel:nth-child(4) {
+  animation-delay: 1180ms;
 }
 
 /* Home page row 3 (Locomotion & Robotic Arm summaries) */
@@ -435,6 +440,115 @@
   grid-template-columns: 380px 1fr;
   gap: 16px;
   align-items: start;
+}
+
+/* ── Overview Hero Row & Live Camera Feed ───────────────────────────────────── */
+.gs-overview-hero {
+  display: grid;
+  grid-template-columns: 1.45fr 0.55fr;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.gs-hero-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 14px;
+}
+
+.gs-camera-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.gs-camera-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gs-camera-config {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gs-camera-input {
+  flex: 1;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--white);
+}
+
+.gs-camera-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 290px;
+  aspect-ratio: 16 / 9;
+  max-height: 390px;
+  background: #050506;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gs-camera-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.gs-camera-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: radial-gradient(circle at center, rgba(20, 20, 24, 0.92), rgba(7, 7, 8, 0.98));
+  padding: 20px;
+  text-align: center;
+}
+
+.gs-camera-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.gs-camera-hud {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: var(--text-soft);
+  background: rgba(7, 7, 8, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 3px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+@media (max-width: 1100px) {
+  .gs-overview-hero {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 1100px) {

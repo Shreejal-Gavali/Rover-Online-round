@@ -2,6 +2,7 @@ import React from 'react'
 import type { GroundStationState, LinkStatus } from '../services/rovertelemetry'
 import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
 import { TelemetryChart } from './TelemetryChart'
+import { CameraFeedPanel } from './CameraFeedPanel'
 
 interface OverviewTabProps {
   state: GroundStationState
@@ -111,36 +112,41 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
         </div>
       </section>
 
-      <section className="gs-grid-4">
-        <div className="gs-panel">
-          <p className="gs-eyebrow">ARMING</p>
-          <div className="gs-metric-big" style={{ marginTop: 8 }}>{armingState}</div>
-          <div className="gs-metric-sub">{activeFault ?? 'Nominal'}</div>
-        </div>
+      {/* HERO ROW: Prominent Live Camera Feed Left + 4 Key Status Cards Right */}
+      <section className="gs-overview-hero">
+        <CameraFeedPanel pi5Status={pi5Status} />
 
-        <div className="gs-panel">
-          <p className="gs-eyebrow">MODE</p>
-          <div className="gs-metric-big" style={{ marginTop: 8 }}>{systemMode}</div>
-          <div className="gs-metric-sub">
-            Drive Auth: {hardwareDriveAuthorized ? 'ON' : 'OFF'}
+        <div className="gs-hero-stats">
+          <div className="gs-panel">
+            <p className="gs-eyebrow">ARMING</p>
+            <div className="gs-metric-big" style={{ marginTop: 8 }}>{armingState}</div>
+            <div className="gs-metric-sub">{activeFault ?? 'Nominal'}</div>
           </div>
-        </div>
 
-        <div className="gs-panel">
-          <p className="gs-eyebrow">CONTROL</p>
-          <div className="gs-metric-big" style={{ marginTop: 8, fontSize: 18 }}>{confirmedMode}</div>
-          <div className="gs-metric-sub">
-            Steer: {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+          <div className="gs-panel">
+            <p className="gs-eyebrow">MODE</p>
+            <div className="gs-metric-big" style={{ marginTop: 8 }}>{systemMode}</div>
+            <div className="gs-metric-sub">
+              Drive Auth: {hardwareDriveAuthorized ? 'ON' : 'OFF'}
+            </div>
           </div>
-        </div>
 
-        <div className="gs-panel">
-          <p className="gs-eyebrow">PI 5 HOST</p>
-          <div className="gs-metric-big" style={{ marginTop: 8 }}>
-            {typeof pi5Metrics?.cpu_temp_c === 'number' ? `${pi5Metrics.cpu_temp_c.toFixed(1)} °C` : '—'}
+          <div className="gs-panel">
+            <p className="gs-eyebrow">CONTROL</p>
+            <div className="gs-metric-big" style={{ marginTop: 8, fontSize: 18 }}>{confirmedMode}</div>
+            <div className="gs-metric-sub">
+              Steer: {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+            </div>
           </div>
-          <div className="gs-metric-sub">
-            CPU {typeof pi5Metrics?.cpu_usage_percent === 'number' ? `${pi5Metrics.cpu_usage_percent.toFixed(1)}%` : '—'} • RAM {typeof pi5Metrics?.ram_percent === 'number' ? `${pi5Metrics.ram_percent.toFixed(0)}%` : '—'}
+
+          <div className="gs-panel">
+            <p className="gs-eyebrow">PI 5 HOST</p>
+            <div className="gs-metric-big" style={{ marginTop: 8 }}>
+              {typeof pi5Metrics?.cpu_temp_c === 'number' ? `${pi5Metrics.cpu_temp_c.toFixed(1)} °C` : '—'}
+            </div>
+            <div className="gs-metric-sub">
+              CPU {typeof pi5Metrics?.cpu_usage_percent === 'number' ? `${pi5Metrics.cpu_usage_percent.toFixed(1)}%` : '—'} • RAM {typeof pi5Metrics?.ram_percent === 'number' ? `${pi5Metrics.ram_percent.toFixed(0)}%` : '—'}
+            </div>
           </div>
         </div>
       </section>
