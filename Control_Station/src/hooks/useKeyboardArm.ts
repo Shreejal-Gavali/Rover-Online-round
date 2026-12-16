@@ -78,13 +78,14 @@ export function useKeyboardArm({
   const [activeKeys, setActiveKeys] = useState<ArmKey[]>([]);
 
   const isArmedRef = useRef(isArmed);
-  isArmedRef.current = isArmed;
-
   const onSendArmCommandRef = useRef(onSendArmCommand);
-  onSendArmCommandRef.current = onSendArmCommand;
-
   const onLogEventRef = useRef(onLogEvent);
-  onLogEventRef.current = onLogEvent;
+
+  useEffect(() => {
+    isArmedRef.current = isArmed;
+    onSendArmCommandRef.current = onSendArmCommand;
+    onLogEventRef.current = onLogEvent;
+  }, [isArmed, onSendArmCommand, onLogEvent]);
 
   const dispatchTargets = useCallback((targets: ArmTargetCommand[]) => {
     if (targets.length === 0) return;
@@ -107,7 +108,10 @@ export function useKeyboardArm({
 
   useEffect(() => {
     if (!isArmed) {
-      clearAllArmKeys();
+      const clearTimer = window.setTimeout(() => {
+        clearAllArmKeys();
+      }, 0);
+      return () => window.clearTimeout(clearTimer);
     }
   }, [isArmed, clearAllArmKeys]);
 

@@ -1,0 +1,10 @@
+# Production Backend Runner (NO --reload to prevent WatchFiles overhead or mid-run restarts)
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+
+$PyExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path $PyExe)) {
+  throw "Backend virtual environment not found at $PyExe"
+}
+
+& $PyExe -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1

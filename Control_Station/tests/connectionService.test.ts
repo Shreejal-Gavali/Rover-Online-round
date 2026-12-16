@@ -86,6 +86,7 @@ describe("Connection & Logging Service Architecture", () => {
   test("maintains independent operator station link status distinct from hardware link", () => {
     let operatorWsStatus: DeviceConnectionStatus = "CONNECTING";
     let pi5GatewayStatus: DeviceConnectionStatus = "DISCONNECTED";
+    expect(operatorWsStatus).toBe("CONNECTING");
 
     // When backend auth succeeds, operator link connects even if Pi is offline
     operatorWsStatus = "CONNECTED";

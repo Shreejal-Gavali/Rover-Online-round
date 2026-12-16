@@ -25,9 +25,7 @@ interface RoverTopDownProps {
 
 export const RoverTopDown: React.FC<RoverTopDownProps> = ({
   wheelRpms,
-  wheelEncoders: _wheelEncoders,
   wheelStates,
-  speed: _speed,
   activeDirection,
   esp32LocomotionStatus = "DISCONNECTED",
   leftPower = 0,

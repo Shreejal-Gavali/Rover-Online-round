@@ -255,9 +255,14 @@ export function useConnectionAndLogService(
   }, [resolvedConfig.httpBaseUrl]);
 
   useEffect(() => {
-    syncSystemStatus();
+    const initialSyncTimer = window.setTimeout(() => {
+      void syncSystemStatus();
+    }, 0);
     const timer = setInterval(syncSystemStatus, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      window.clearTimeout(initialSyncTimer);
+      clearInterval(timer);
+    };
   }, [syncSystemStatus]);
 
   // WebSocket Connection

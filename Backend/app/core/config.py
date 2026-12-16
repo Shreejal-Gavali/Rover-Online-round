@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 from typing import Any
 import yaml
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 
@@ -47,6 +48,11 @@ def load_settings() -> SystemSettings:
     In active runtime, defaults to HARDWARE mode loading active_rover_config.yaml.
     During pytest unit test execution, falls back to simulation config for regression safety.
     """
+    is_pytest_env = "pytest" in sys.modules
+    dotenv_path = BASE_DIR / ".env"
+    if not is_pytest_env and dotenv_path.exists():
+        load_dotenv(dotenv_path=dotenv_path, override=False)
+
     config_env = os.getenv("ROVER_CONFIG_FILE")
     config_path = None
 

@@ -1,0 +1,5 @@
+
+# Environment overrides & archived SQLite backups
+Backend/.env
+Backend/db_archive/
+RaspberryPi/__pycache__/

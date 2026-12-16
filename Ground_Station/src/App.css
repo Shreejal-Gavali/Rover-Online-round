@@ -865,6 +865,47 @@
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
 }
 
+.cs-loader-skip {
+  position: absolute;
+  bottom: 24px;
+  left: 32px;
+  z-index: 6;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(6, 6, 7, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(8px);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.cs-loader-skip span {
+  color: #a1a1aa;
+  font-size: 10.5px;
+}
+
+.cs-loader-skip:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #060607;
+}
+
+.cs-loader-skip:hover span {
+  color: #52525b;
+}
+
+.cs-loader-skip:active {
+  transform: scale(0.97);
+}
+
 .cs-loader-rover-actor {
   position: absolute;
   bottom: 27%;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import roverBgImg from "../../assets/rover-bg.jpg";
 import roverSpriteImg from "../../assets/rover-sprite.png";
 
@@ -36,13 +36,33 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
   const [distancePct, setDistancePct] = useState(0);
   const [phase, setPhase] = useState<"loading" | "fading" | "done">("loading");
 
+  const finishedRef = useRef(false);
+  const timersRef = useRef<{ raf: number; fade: number; done: number }>({ raf: 0, fade: 0, done: 0 });
+
+  const skipLoader = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+
+    window.cancelAnimationFrame(timersRef.current.raf);
+    window.clearTimeout(timersRef.current.fade);
+    window.clearTimeout(timersRef.current.done);
+
+    setProgress(100);
+    setDistancePct(100);
+    setPhase("fading");
+
+    timersRef.current.done = window.setTimeout(() => {
+      setPhase("done");
+      onComplete?.();
+    }, 180);
+  }, [onComplete]);
+
   useEffect(() => {
-    let rafId = 0;
-    let fadeTimer = 0;
-    let doneTimer = 0;
     const startTime = performance.now();
+    const timers = timersRef.current;
 
     const tick = (now: number) => {
+      if (finishedRef.current) return;
       const elapsed = now - startTime;
       const ratio = Math.min(1, elapsed / LOAD_DURATION_MS);
       // Natural vehicle launch -> cruise -> smooth arrival curve
@@ -55,29 +75,43 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
       setProgress(Math.min(100, Math.round(eased * 100)));
 
       if (ratio < 1) {
-        rafId = window.requestAnimationFrame(tick);
+        timers.raf = window.requestAnimationFrame(tick);
       }
     };
 
-    rafId = window.requestAnimationFrame(tick);
+    timers.raf = window.requestAnimationFrame(tick);
 
-    fadeTimer = window.setTimeout(() => {
+    timers.fade = window.setTimeout(() => {
+      if (finishedRef.current) return;
+      finishedRef.current = true;
       setProgress(100);
       setDistancePct(100);
       setPhase("fading");
     }, LOAD_DURATION_MS + 120);
 
-    doneTimer = window.setTimeout(() => {
+    timers.done = window.setTimeout(() => {
       setPhase("done");
       onComplete?.();
     }, LOAD_DURATION_MS + 120 + FADE_DURATION_MS);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(doneTimer);
+      window.cancelAnimationFrame(timers.raf);
+      window.clearTimeout(timers.fade);
+      window.clearTimeout(timers.done);
     };
   }, [onComplete]);
+
+  useEffect(() => {
+    if (phase !== "loading") return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        skipLoader();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [phase, skipLoader]);
 
   if (phase === "done") return null;
 
@@ -114,6 +148,16 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
       <div className="cs-loader-topright font-mono">
         LOADING {String(progress).padStart(3, "0")}%
       </div>
+
+      {/* Bottom-Left Enter / Click Skip */}
+      <button
+        type="button"
+        className="cs-loader-skip font-mono"
+        onClick={skipLoader}
+        title="Press Enter to skip loading"
+      >
+        SKIP <span>[ENTER]</span>
+      </button>
 
       {/* Rover Traversing on the Ground with Real-Time Spinning Wheels */}
       <div

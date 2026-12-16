@@ -149,19 +149,18 @@ export function useKeyboardDrive({
 }: UseKeyboardDriveProps = {}) {
   const [activeKeys, setActiveKeys] = useState<DriveKey[]>([]);
   const isArmedRef = useRef(isArmed);
-  isArmedRef.current = isArmed;
-
   const speedLimitRef = useRef(speedLimit);
-  speedLimitRef.current = speedLimit;
-
   const steeringLimitRef = useRef(steeringLimit);
-  steeringLimitRef.current = steeringLimit;
-
   const onDriveIntentRef = useRef(onDriveIntent);
-  onDriveIntentRef.current = onDriveIntent;
-
   const onLogEventRef = useRef(onLogEvent);
-  onLogEventRef.current = onLogEvent;
+
+  useEffect(() => {
+    isArmedRef.current = isArmed;
+    speedLimitRef.current = speedLimit;
+    steeringLimitRef.current = steeringLimit;
+    onDriveIntentRef.current = onDriveIntent;
+    onLogEventRef.current = onLogEvent;
+  }, [isArmed, speedLimit, steeringLimit, onDriveIntent, onLogEvent]);
 
   const clearAllKeys = useCallback(() => {
     setActiveKeys((prev) => {

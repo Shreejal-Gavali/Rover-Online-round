@@ -37,19 +37,18 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   const holdTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const isArmedRef = useRef(isArmed);
-  isArmedRef.current = isArmed;
-
   const speedLimitRef = useRef(speedLimit);
-  speedLimitRef.current = speedLimit;
-
   const steeringLimitRef = useRef(steeringLimit);
-  steeringLimitRef.current = steeringLimit;
-
   const onSendDriveIntentRef = useRef(onSendDriveIntent);
-  onSendDriveIntentRef.current = onSendDriveIntent;
-
   const onHoldMixChangeRef = useRef(onHoldMixChange);
-  onHoldMixChangeRef.current = onHoldMixChange;
+
+  useEffect(() => {
+    isArmedRef.current = isArmed;
+    speedLimitRef.current = speedLimit;
+    steeringLimitRef.current = steeringLimit;
+    onSendDriveIntentRef.current = onSendDriveIntent;
+    onHoldMixChangeRef.current = onHoldMixChange;
+  }, [isArmed, speedLimit, steeringLimit, onSendDriveIntent, onHoldMixChange]);
 
   const stopDriving = useCallback(() => {
     if (holdTimerRef.current) {
@@ -118,7 +117,14 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
 
   useEffect(() => {
     if (!isArmed && heldKey) {
-      stopDriving();
+      if (holdTimerRef.current) {
+        clearInterval(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      const stopTimer = window.setTimeout(() => {
+        stopDriving();
+      }, 0);
+      return () => window.clearTimeout(stopTimer);
     }
   }, [isArmed, heldKey, stopDriving]);
 

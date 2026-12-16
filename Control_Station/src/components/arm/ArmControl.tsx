@@ -62,13 +62,14 @@ export const ArmControl: React.FC<ArmControlProps> = ({
 
   const HOLD_KEEPALIVE_MS = 150;
   const activeActionsRef = useRef(activeActions);
-  activeActionsRef.current = activeActions;
-
   const isArmedRef = useRef(isArmed);
-  isArmedRef.current = isArmed;
-
   const onSendArmCommandRef = useRef(onSendArmCommand);
-  onSendArmCommandRef.current = onSendArmCommand;
+
+  useEffect(() => {
+    activeActionsRef.current = activeActions;
+    isArmedRef.current = isArmed;
+    onSendArmCommandRef.current = onSendArmCommand;
+  }, [activeActions, isArmed, onSendArmCommand]);
 
   // Per-actuator keep-alive intervals while button is held (prevents 800ms ESP32 watchdog stop)
   const holdTimersRef = useRef<Record<string, ReturnType<typeof setInterval> | null>>({
@@ -187,7 +188,10 @@ export const ArmControl: React.FC<ArmControlProps> = ({
   useEffect(() => {
     if (!isArmed) {
       clearAllHoldTimers();
-      setActiveActions({ a1: "STOP", a2: "STOP", a3: "STOP" });
+      const resetTimer = window.setTimeout(() => {
+        setActiveActions({ a1: "STOP", a2: "STOP", a3: "STOP" });
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
     }
   }, [isArmed, clearAllHoldTimers]);
 
