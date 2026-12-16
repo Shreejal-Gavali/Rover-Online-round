@@ -58,9 +58,23 @@ if ($RunGround) {
   Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '`"$GsDir`"'; $gsCmd"
 }
 
+$LocalLanIp = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+  Where-Object { $_.IPAddress -like "10.42.0.*" } |
+  Select-Object -First 1 -ExpandProperty IPAddress
+if (-not $LocalLanIp) {
+  $LocalLanIp = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notmatch "^127\.|^169\.254\." -and $_.InterfaceAlias -match "Wi-Fi|Ethernet" } |
+    Select-Object -First 1 -ExpandProperty IPAddress
+}
+
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor DarkGray
 Write-Host " Backend API     : http://127.0.0.1:8000" -ForegroundColor White
 if ($RunControl) { Write-Host " Control Station : http://localhost:5173" -ForegroundColor White }
 if ($RunGround)  { Write-Host " Ground Station  : http://localhost:5174" -ForegroundColor White }
+if ($LocalLanIp) {
+  Write-Host "-----------------------------------------------------" -ForegroundColor DarkGray
+  Write-Host " Detected LAN IP : $LocalLanIp (Pi 5 auto-discovers via UDP 8001)" -ForegroundColor Cyan
+  if ($RunGround) { Write-Host " Open on Laptop 2: http://${LocalLanIp}:5174" -ForegroundColor Green }
+}
 Write-Host "=====================================================" -ForegroundColor DarkGray

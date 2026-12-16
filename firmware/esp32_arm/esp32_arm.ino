@@ -1,8 +1,10 @@
-#include <WiFi.h>
-#include <WiFiUdp.h>
-
 // ==============================================================================
-// ROVER 3-ACTUATOR ROBOTIC ARM CONTROLLER FIRMWARE (ESP32)
+// ROVER 3-ACTUATOR ROBOTIC ARM CONTROLLER FIRMWARE (ESP32 — PURE UART)
+// Wired UART2 (GPIO 16 RX2 / GPIO 17 TX2) <-> Raspberry Pi 5 UART3 (/dev/ttyAMA3)
+//   Pi 5 Pin 7  (GPIO 4 TXD3) -> ESP32 GPIO 16 (RX2)
+//   Pi 5 Pin 29 (GPIO 5 RXD3) <- ESP32 GPIO 17 (TX2)
+//   Pi 5 Pin 9  (GND)         -- ESP32 GND
+//
 // Hardware: 3 Linear Actuators (12V, 7 mm/s, 100 mm stroke) via PWM + DIR Drivers
 //   Actuator 1 (Base):   PWM = GPIO 25, DIR = GPIO 26  (U = EXTEND, J = RETRACT)
 //   Actuator 2 (Elbow):  PWM = GPIO 27, DIR = GPIO 14  (I = EXTEND, K = RETRACT)
@@ -33,25 +35,19 @@ const bool DIR_A3_RETRACT = LOW;
 const uint8_t SPEED_NORMAL = 255;
 const uint8_t SPEED_STOP   = 0;
 
-// --- Network Configuration (Pi 5 Hotspot: DHCP in 10.42.0.x, Gateway 10.42.0.1) ---
-const char*     WIFI_SSID     = "Rover-Control";
-const char*     WIFI_PASSWORD = "RoverSpaceclub";
-const IPAddress DEFAULT_GATEWAY_IP(10, 42, 0, 1);
-const uint16_t  UDP_PORT_ARM  = 4211;
-
-WiFiUDP udp;
-bool udpStarted = false;
+// --- UART Configuration (GPIO 16 RX2, GPIO 17 TX2 -> Pi 5 /dev/ttyAMA3) ---
+const int PIN_UART2_RX = 16;
+const int PIN_UART2_TX = 17;
+const unsigned long UART_BAUD = 115200;
 
 // --- Watchdog & Heartbeat Timers ---
 const unsigned long HEARTBEAT_INTERVAL = 1000; // 1 Hz heartbeat to Raspberry Pi 5
 const unsigned long COMMAND_TIMEOUT_MS = 800;  // 800 ms deadman failsafe stop
-const unsigned long WIFI_RETRY_MS      = 8000;
 
 unsigned long lastHeartbeatTime = 0;
 unsigned long lastCommandTimeA1 = 0;
 unsigned long lastCommandTimeA2 = 0;
 unsigned long lastCommandTimeA3 = 0;
-unsigned long lastWifiAttempt   = 0;
 unsigned long heartbeatSeq      = 0;
 
 // Actuator States: 0 = STOP, 1 = EXTEND, -1 = RETRACT
@@ -91,29 +87,6 @@ void stopAllActuators() {
   stopActuator3();
 }
 
-void beginWifi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  lastWifiAttempt = millis();
-}
-
-void stopUdp() {
-  if (!udpStarted) return;
-  udp.stop();
-  udpStarted = false;
-}
-
-void startUdp() {
-  if (udpStarted) return;
-  udp.begin(UDP_PORT_ARM);
-  udpStarted = true;
-  Serial.println("[WIFI] Connected! Assigned IP: " + WiFi.localIP().toString());
-  Serial.println("[UDP] Listening on port 4211");
-  digitalWrite(LED_BUILTIN, HIGH);
-}
-
 // Command Parser (Matches Pi 5 Gateway: "A1:EXTEND", "A2:RETRACT", "STOP", etc.)
 void parseAndExecuteCommand(const char* rawCmd) {
   String cmd(rawCmd);
@@ -148,8 +121,10 @@ void parseAndExecuteCommand(const char* rawCmd) {
 }
 
 void setup() {
-  Serial.begin(115200);
-  Serial.setTimeout(50);
+  Serial.begin(UART_BAUD);
+  Serial.setTimeout(25);
+  Serial2.begin(UART_BAUD, SERIAL_8N1, PIN_UART2_RX, PIN_UART2_TX);
+  Serial2.setTimeout(25);
   delay(200);
 
   pinMode(PWM_A1, OUTPUT);
@@ -162,100 +137,35 @@ void setup() {
   stopAllActuators();
 
   pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, LOW);
+  digitalWrite(LED_BUILTIN, HIGH);
 
   Serial.println();
   Serial.println("==================================================");
-  Serial.println("   ROVER ESP32 3-ACTUATOR ARM CONTROLLER");
+  Serial.println("   ROVER ESP32 3-ACTUATOR ARM CONTROLLER (UART)");
   Serial.println("   A1 (Base):   PWM=GPIO 25, DIR=GPIO 26");
   Serial.println("   A2 (Elbow):  PWM=GPIO 27, DIR=GPIO 14");
   Serial.println("   A3 (Bucket): PWM=GPIO 33, DIR=GPIO 32");
-  Serial.println("   UDP Port:    4211 | Deadman Watchdog: 800 ms");
-  Serial.println("==================================================");
-
-  WiFi.persistent(false);
-  WiFi.disconnect(true);
-  delay(200);
-  beginWifi();
-
-  Serial.print("[WIFI] Connecting to SSID: ");
-  Serial.println(WIFI_SSID);
-
-  unsigned long startConnect = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startConnect < 15000)) {
-    delay(500);
-    Serial.print(".");
-    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println();
-    startUdp();
-  } else {
-    Serial.println();
-    Serial.print("[WIFI] Connect pending (status=");
-    Serial.print(WiFi.status());
-    Serial.println("). Scanning 2.4GHz networks...");
-    int n = WiFi.scanNetworks();
-    bool found = false;
-    for (int i = 0; i < n; i++) {
-      Serial.printf("  - %s (RSSI %d, ch %d)\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
-      if (WiFi.SSID(i) == WIFI_SSID) found = true;
-    }
-    if (!found) {
-      Serial.println("[WIFI] 'Rover-Control' NOT FOUND in 2.4GHz scan! Check Pi 5 hotspot is ON and set to 2.4GHz.");
-    }
-    WiFi.scanDelete();
-    digitalWrite(LED_BUILTIN, LOW);
-    beginWifi();
-  }
-
+  Serial.println("   UART2 -> RX2=GPIO16, TX2=GPIO17 @ 115200 baud (Wi-Fi OFF)");
+  Serial.println("   Deadman Watchdog: 800 ms");
   Serial.println("==================================================");
 }
 
 void loop() {
   unsigned long now = millis();
 
-  if (WiFi.status() != WL_CONNECTED) {
-    stopUdp();
-    digitalWrite(LED_BUILTIN, LOW);
-    if (now - lastWifiAttempt >= WIFI_RETRY_MS) {
-      Serial.println("[WIFI] Retrying connection...");
-      WiFi.disconnect();
-      beginWifi();
-    }
-  } else {
-    startUdp();
+  // 1. Raspberry Pi 5 GPIO UART2 commands (Primary)
+  while (Serial2.available() > 0) {
+    String uartLine = Serial2.readStringUntil('\n');
+    parseAndExecuteCommand(uartLine.c_str());
   }
 
-  // USB Serial commands (local bench testing fallback)
-  if (Serial.available() > 0) {
+  // 2. USB Serial commands (Local bench testing fallback)
+  while (Serial.available() > 0) {
     String serialLine = Serial.readStringUntil('\n');
     parseAndExecuteCommand(serialLine.c_str());
   }
 
-  // Receive & Execute Incoming UDP Arm Commands on Port 4211
-  if (udpStarted && WiFi.status() == WL_CONNECTED) {
-    int packetSize = udp.parsePacket();
-    if (packetSize > 0) {
-      char packet[128] = {0};
-      int len = udp.read(packet, sizeof(packet) - 1);
-
-      if (len > 0) {
-        packet[len] = '\0';
-        while (len > 0 && (packet[len - 1] == '\r' || packet[len - 1] == '\n' || packet[len - 1] == ' ')) {
-          packet[--len] = '\0';
-        }
-        Serial.print("[UDP RX] Sender: ");
-        Serial.print(udp.remoteIP());
-        Serial.print(" | Command: ");
-        Serial.println(packet);
-        parseAndExecuteCommand(packet);
-      }
-    }
-  }
-
-  // Deadman Watchdog Failsafe
+  // 3. Deadman Watchdog Failsafe
   now = millis();
   if (stateA1 != 0 && (now - lastCommandTimeA1 > COMMAND_TIMEOUT_MS)) {
     stopActuator1();
@@ -270,38 +180,19 @@ void loop() {
     Serial.println("[WATCHDOG] A3 command timeout (> 800ms). Failsafe STOP engaged.");
   }
 
-  // Periodic 1Hz Heartbeat to Raspberry Pi 5 Gateway
+  // 4. Periodic 1Hz JSON Heartbeat over UART2 (and USB Serial monitor)
   if (now - lastHeartbeatTime >= HEARTBEAT_INTERVAL) {
     lastHeartbeatTime = now;
     heartbeatSeq++;
+    digitalWrite(LED_BUILTIN, heartbeatSeq % 2);
 
     String hb = "{\"device\":\"esp32_arm\",\"status\":\"OK\",\"seq\":" + String(heartbeatSeq) +
                 ",\"uptime_ms\":" + String(now) +
-                ",\"rssi\":" + String(WiFi.RSSI()) +
                 ",\"a1\":" + String(stateA1) +
                 ",\"a2\":" + String(stateA2) +
                 ",\"a3\":" + String(stateA3) + "}";
 
-    if (udpStarted && WiFi.status() == WL_CONNECTED) {
-      IPAddress targetIP = WiFi.gatewayIP();
-      if (targetIP[0] == 0) targetIP = DEFAULT_GATEWAY_IP;
-
-      udp.beginPacket(targetIP, UDP_PORT_ARM);
-      udp.print(hb);
-      int txResult = udp.endPacket();
-
-      digitalWrite(LED_BUILTIN, heartbeatSeq % 2);
-      if (txResult == 1) {
-        Serial.print("[HEARTBEAT TX OK] seq=");
-        Serial.print(heartbeatSeq);
-        Serial.print(" | A1="); Serial.print(stateA1);
-        Serial.print(" A2="); Serial.print(stateA2);
-        Serial.print(" A3="); Serial.println(stateA3);
-      } else {
-        Serial.println("[HEARTBEAT TX FAIL] Could not send UDP packet to Pi 5 gateway.");
-      }
-    } else {
-      Serial.println(hb);
-    }
+    Serial2.println(hb);
+    Serial.println(hb);
   }
 }

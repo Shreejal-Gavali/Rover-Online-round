@@ -1,8 +1,10 @@
-#include <WiFi.h>
-#include <WiFiUdp.h>
-
 // ==============================================================================
-// ROVER 6-MOTOR + FRONT SERVO LOCOMOTION CONTROLLER FIRMWARE (ESP32)
+// ROVER 6-MOTOR + FRONT SERVO LOCOMOTION CONTROLLER FIRMWARE (ESP32 — PURE UART)
+// Wired UART2 (GPIO 16 RX2 / GPIO 17 TX2) <-> Raspberry Pi 5 UART0 (/dev/ttyAMA0)
+//   Pi 5 Pin 8  (GPIO 14 TXD0) -> ESP32 GPIO 16 (RX2)
+//   Pi 5 Pin 10 (GPIO 15 RXD0) <- ESP32 GPIO 17 (TX2)
+//   Pi 5 Pin 6  (GND)          -- ESP32 GND
+//
 // Supports 3x Dual-Channel DC Motor Drivers (PWM + DIR per channel) + 1 Front Steering Servo:
 //   Driver 1 (Front Axle):  FL -> PWM=GPIO 27, DIR=GPIO 14 | FR -> PWM=GPIO 25, DIR=GPIO 26
 //   Driver 2 (Middle Axle): ML -> PWM=GPIO 33, DIR=GPIO 32 | MR -> PWM=GPIO 18, DIR=GPIO 19
@@ -69,17 +71,10 @@ const int  SERVO_MAX_PULSE_US = 2500;  // Pulse width at SERVO_PHYS_MAX_DEG
 const bool SERVO_INVERT_DIR   = false; // Flip true if left/right mechanical linkage is mirrored
 const int  DEFAULT_STEER_DEG  = 45;    // Default angle for legacy LEFT/RIGHT commands without explicit angle
 
-// --- Network Configuration (Pi 5 Hotspot: 10.42.0.1) ---
-const char* WIFI_SSID     = "Rover-Control";
-const char* WIFI_PASSWORD = "RoverSpaceclub";
-
-const IPAddress DEFAULT_GATEWAY_IP(10, 42, 0, 1);
-const IPAddress STATIC_LOCAL_IP(10, 42, 0, 122);
-const IPAddress SUBNET_MASK(255, 255, 255, 0);
-
-WiFiUDP udp;
-const unsigned int UDP_PORT = 4210;
-bool udpStarted = false;
+// --- UART Configuration (GPIO 16 RX2, GPIO 17 TX2 -> Pi 5 /dev/ttyAMA0) ---
+const int PIN_UART2_RX = 16;
+const int PIN_UART2_TX = 17;
+const unsigned long UART_BAUD = 115200;
 
 // --- Watchdog & Heartbeat Timers ---
 const unsigned long HEARTBEAT_INTERVAL = 1000; // 1 Hz heartbeat to Raspberry Pi 5
@@ -87,7 +82,6 @@ const unsigned long COMMAND_TIMEOUT    = 800;  // 800 ms failsafe stop if no GUI
 
 unsigned long lastHeartbeatTime = 0;
 unsigned long lastCommandTime   = 0;
-unsigned long lastWifiLogTime   = 0;
 unsigned long heartbeatSequence = 0;
 
 bool motorsStopped  = true;
@@ -280,37 +274,15 @@ void executeDriveCommand(const char* rawCmd) {
 }
 
 // ==============================================================================
-// WIFI RESILIENCE MONITOR
-// ==============================================================================
-
-void checkWiFiConnection() {
-  if (WiFi.status() == WL_CONNECTED) {
-    if (!udpStarted) {
-      udp.begin(UDP_PORT);
-      udpStarted = true;
-      Serial.print("[UDP] Listening on port: ");
-      Serial.println(UDP_PORT);
-    }
-    return;
-  }
-
-  udpStarted = false;
-  digitalWrite(LED_BUILTIN, LOW);
-
-  if (millis() - lastWifiLogTime >= 10000) {
-    lastWifiLogTime = millis();
-    Serial.println("[WIFI] Link pending; waiting for reconnection...");
-  }
-}
-
-// ==============================================================================
-// SETUP
+// SETUP (PURE UART MODE — ZERO RF / INSTANT BOOT)
 // ==============================================================================
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(UART_BAUD);
   Serial.setTimeout(20);
-  delay(500);
+  Serial2.begin(UART_BAUD, SERIAL_8N1, PIN_UART2_RX, PIN_UART2_TX);
+  Serial2.setTimeout(20);
+  delay(200);
 
   // Configure all 12 Motor Driver GPIOs (6 PWM + 6 DIR)
   const int allPins[] = {
@@ -328,63 +300,16 @@ void setup() {
   stopAllMotors();
 
   pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, LOW);
+  digitalWrite(LED_BUILTIN, HIGH);
 
   Serial.println();
   Serial.println("==========================================================");
-  Serial.println("   ROVER ESP32 6-MOTOR + FRONT SERVO LOCOMOTION");
+  Serial.println("   ROVER ESP32 6-MOTOR + FRONT SERVO LOCOMOTION (UART)");
   Serial.println("   Driver 1 (Front):  FL(27,14) | FR(25,26)");
   Serial.println("   Driver 2 (Middle): ML(33,32) | MR(18,19)");
   Serial.println("   Driver 3 (Rear):   RL(23,22) | RR(21,13)");
   Serial.println("   Front Servo (Steer): GPIO 4 (Init: 0 deg / straight)");
-  Serial.println("   Static IP: 10.42.0.122 | UDP Port: 4210");
-  Serial.println("==========================================================");
-
-  // 1. Clean Wi-Fi state initialization
-  WiFi.persistent(false);
-  WiFi.disconnect(true);
-  delay(200);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.setSleep(false);
-
-  // 2. Configure Static IP (10.42.0.122)
-  Serial.println("[WIFI] Configuring static IP (10.42.0.122)...");
-  if (!WiFi.config(STATIC_LOCAL_IP, DEFAULT_GATEWAY_IP, SUBNET_MASK, DEFAULT_GATEWAY_IP)) {
-    Serial.println("[WIFI] Static IP configuration notice: proceeding with network assignment.");
-  }
-
-  // 3. Connect to Raspberry Pi Hotspot
-  Serial.print("[WIFI] Connecting to SSID: ");
-  Serial.println(WIFI_SSID);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  unsigned long startConnect = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - startConnect < 20000)) {
-    delay(500);
-    Serial.print(".");
-    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println();
-    Serial.print("[WIFI] Connected! Assigned IP: ");
-    Serial.println(WiFi.localIP());
-    Serial.print("[WIFI] Gateway (Raspberry Pi) IP: ");
-    Serial.println(WiFi.gatewayIP());
-    digitalWrite(LED_BUILTIN, HIGH);
-
-    udp.begin(UDP_PORT);
-    udpStarted = true;
-    Serial.print("[UDP] Listening on port: ");
-    Serial.println(UDP_PORT);
-  } else {
-    Serial.println();
-    Serial.println("[WIFI] Connect pending; background task will continue associating.");
-    digitalWrite(LED_BUILTIN, LOW);
-  }
-
+  Serial.println("   UART2 -> RX2=GPIO16, TX2=GPIO17 @ 115200 baud (Wi-Fi OFF)");
   Serial.println("==========================================================");
 }
 
@@ -393,82 +318,39 @@ void setup() {
 // ==============================================================================
 
 void loop() {
-  // 1. Wi-Fi Link Resilience
-  checkWiFiConnection();
+  // 1. Raspberry Pi 5 GPIO UART2 commands (Primary)
+  while (Serial2.available() > 0) {
+    String uartLine = Serial2.readStringUntil('\n');
+    executeDriveCommand(uartLine.c_str());
+  }
 
-  // 2. USB Serial commands (local bench testing fallback)
-  if (Serial.available() > 0) {
+  // 2. USB Serial commands (Local bench testing fallback)
+  while (Serial.available() > 0) {
     String serialLine = Serial.readStringUntil('\n');
     executeDriveCommand(serialLine.c_str());
   }
 
-  // 3. Periodic 1Hz Heartbeat to Raspberry Pi 5 Gateway
-  if (WiFi.status() == WL_CONNECTED && (millis() - lastHeartbeatTime >= HEARTBEAT_INTERVAL)) {
-    lastHeartbeatTime = millis();
+  // 3. Periodic 1Hz JSON Heartbeat over UART2 (and USB Serial monitor)
+  unsigned long now = millis();
+  if (now - lastHeartbeatTime >= HEARTBEAT_INTERVAL) {
+    lastHeartbeatTime = now;
     heartbeatSequence++;
+    digitalWrite(LED_BUILTIN, heartbeatSequence % 2);
 
-    digitalWrite(LED_BUILTIN, LOW);
+    String hb = "{\"device\":\"esp32_locomotion\",\"status\":\"OK\",\"uptime_ms\":" +
+                String(now) +
+                ",\"seq\":" + String(heartbeatSequence) +
+                ",\"left_pwm\":" + String(currentLeftPwm) +
+                ",\"right_pwm\":" + String(currentRightPwm) +
+                ",\"steer_deg\":" + String(currentSteerDeg) + "}";
 
-    IPAddress targetIP = WiFi.gatewayIP();
-    if (targetIP[0] == 0) {
-      targetIP = DEFAULT_GATEWAY_IP;
-    }
-
-    udp.beginPacket(targetIP, UDP_PORT);
-    udp.print("{\"device\":\"esp32_locomotion\",\"status\":\"OK\",\"uptime_ms\":");
-    udp.print(millis());
-    udp.print(",\"seq\":");
-    udp.print(heartbeatSequence);
-    udp.print(",\"rssi\":");
-    udp.print(WiFi.RSSI());
-    udp.print(",\"left_pwm\":");
-    udp.print(currentLeftPwm);
-    udp.print(",\"right_pwm\":");
-    udp.print(currentRightPwm);
-    udp.print(",\"steer_deg\":");
-    udp.print(currentSteerDeg);
-    udp.print("}");
-    int txResult = udp.endPacket();
-
-    digitalWrite(LED_BUILTIN, HIGH);
-
-    if (txResult == 1) {
-      Serial.print("[HEARTBEAT TX OK] seq=");
-      Serial.print(heartbeatSequence);
-      Serial.print(" | L=");
-      Serial.print(currentLeftPwm);
-      Serial.print(" R=");
-      Serial.println(currentRightPwm);
-    }
+    Serial2.println(hb);
+    Serial.println(hb);
   }
 
-  // 4. Receive & Execute Incoming UDP Drive Commands
-  if (udpStarted && WiFi.status() == WL_CONNECTED) {
-    int packetSize = udp.parsePacket();
-    if (packetSize > 0) {
-      char packet[128] = {0};
-      int len = udp.read(packet, sizeof(packet) - 1);
-
-      if (len > 0) {
-        packet[len] = '\0';
-
-        while (len > 0 && (packet[len - 1] == '\r' || packet[len - 1] == '\n' || packet[len - 1] == ' ')) {
-          packet[--len] = '\0';
-        }
-
-        Serial.print("[UDP RX] Sender: ");
-        Serial.print(udp.remoteIP());
-        Serial.print(" | Command: ");
-        Serial.println(packet);
-
-        executeDriveCommand(packet);
-      }
-    }
-  }
-
-  // 5. Command Timeout Failsafe Watchdog
+  // 4. Command Timeout Failsafe Watchdog
   // If no new drive command is received for > 800ms, stop all 6 motors and reset steering to 0 deg
-  if ((!motorsStopped || currentSteerDeg != 0) && lastCommandTime > 0 && (millis() - lastCommandTime > COMMAND_TIMEOUT)) {
+  if ((!motorsStopped || currentSteerDeg != 0) && lastCommandTime > 0 && (now - lastCommandTime > COMMAND_TIMEOUT)) {
     stopAllMotors();
     Serial.println("[WATCHDOG] Command timeout expired (> 800ms). Failsafe STOP + 0 deg steer engaged.");
   }

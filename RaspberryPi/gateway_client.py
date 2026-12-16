@@ -22,10 +22,12 @@ import sys
 import glob
 import time
 import json
+import socket
 import shutil
 import signal
 import asyncio
 import logging
+import threading
 from datetime import datetime, timezone
 from typing import Dict, Any, Tuple
 
@@ -36,6 +38,11 @@ except ImportError:
     print("Install via: pip install websockets")
     sys.exit(1)
 
+try:
+    import serial
+except ImportError:
+    serial = None  # Install via: pip install pyserial for direct GPIO UART / USB-Serial ESP32 control
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (Pi5-Gateway) %(message)s"
@@ -43,8 +50,10 @@ logging.basicConfig(
 logger = logging.getLogger("pi5_gateway")
 
 # Default network configuration (overridable via ROVER_BACKEND_HOST or BACKEND_HOST env var)
-BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST") or os.getenv("BACKEND_HOST") or "10.42.0.136"
+_ENV_BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST") or os.getenv("BACKEND_HOST")
+BACKEND_HOST = _ENV_BACKEND_HOST or "10.42.0.10"
 BACKEND_PORT = int(os.getenv("ROVER_BACKEND_PORT") or os.getenv("BACKEND_PORT") or "8000")
+BACKEND_DISCOVERY_PORT = int(os.getenv("BACKEND_DISCOVERY_PORT", "8001"))
 ROVER_TOKEN = os.getenv("ROVER_AUTH_TOKEN") or os.getenv("ROVER_TOKEN") or "dev-rover-gateway-secret-2026"
 TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "1.0"))
 
@@ -55,6 +64,11 @@ ESP32_EXPECTED_IP = os.getenv("ESP32_EXPECTED_IP", "10.42.0.122")
 # ESP32 Arm UDP Configuration (separate port and IP from locomotion)
 ESP32_ARM_UDP_PORT = int(os.getenv("ESP32_ARM_UDP_PORT", "4211"))
 ESP32_ARM_EXPECTED_IP = os.getenv("ESP32_ARM_EXPECTED_IP", "10.42.0.123")
+
+# Wired UART / USB-Serial Configuration (Primary when ESP32s are wired to Pi 5)
+UART_ENABLED = os.getenv("UART_ENABLED", "true").lower() == "true"
+UART_BAUD = int(os.getenv("UART_BAUD", "115200"))
+UART_PORTS_ENV = os.getenv("UART_PORTS", "").strip()
 
 START_TIME = time.time()
 _last_cpu_times: Tuple[int, int] | None = None
@@ -94,9 +108,10 @@ class ESP32HeartbeatTracker:
         return (time.monotonic() - self.arm_last_heartbeat_time) < timeout_sec
 
     def validate_and_parse(self, data: bytes, sender_ip: str) -> dict | None:
-        # 1. Validate actual sender IP (matches configured ESP32 IP, hotspot subnet, or loopback for testing)
+        # 1. Validate actual sender IP (matches UART bridge, configured ESP32 IP, subnet, or loopback)
         is_valid_sender = (
-            sender_ip == self.allowed_ip
+            sender_ip.startswith("uart:")
+            or sender_ip == self.allowed_ip
             or sender_ip == "127.0.0.1"
             or (self.allowed_ip.startswith("10.42.0.") and sender_ip.startswith("10.42.0."))
             or (self.allowed_ip.startswith("192.168.") and sender_ip.startswith("192.168."))
@@ -196,6 +211,187 @@ class ESP32UDPProtocol(asyncio.DatagramProtocol):
                 self.queue.put_nowait(hb)
             except asyncio.QueueFull:
                 pass
+
+
+class UARTBridgeManager:
+    """
+    Auto-discovers wired UART / USB-Serial ESP32 controllers (/dev/ttyAMA*, /dev/ttyUSB*, /dev/ttyACM*)
+    using their 1 Hz JSON heartbeat 'device' identity ('esp32_locomotion' / 'esp32_arm').
+    Supports instant plug-order independence and clean reconnects.
+    """
+
+    def __init__(self, tracker: ESP32HeartbeatTracker, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop):
+        self.tracker = tracker
+        self.queue = queue
+        self.loop = loop
+        self._lock = threading.Lock()
+        self._ports: Dict[str, Any] = {}          # realpath -> serial.Serial
+        self._controller_port: Dict[str, str] = {} # 'esp32_locomotion' | 'esp32_arm' -> realpath
+        self._port_controller: Dict[str, str] = {} # realpath -> controller name
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if not UART_ENABLED:
+            logger.info("UART bridge disabled (UART_ENABLED=false)")
+            return
+        if serial is None:
+            logger.warning(
+                "pyserial not installed — UART ESP32 support unavailable. "
+                "Install on Pi 5 with: pip install pyserial"
+            )
+            return
+        self._thread = threading.Thread(target=self._run_loop, name="uart_bridge", daemon=True)
+        self._thread.start()
+        logger.info(f"ESP32 UART auto-discovery started @ {UART_BAUD} baud")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            for ser in list(self._ports.values()):
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+            self._ports.clear()
+
+    def _candidate_ports(self) -> list[str]:
+        if UART_PORTS_ENV:
+            candidates = [p.strip() for p in UART_PORTS_ENV.split(",") if p.strip()]
+        else:
+            candidates = [
+                "/dev/ttyAMA0",
+                "/dev/ttyAMA2",
+                "/dev/ttyAMA3",
+                "/dev/ttyAMA4",
+                "/dev/ttyAMA5",
+            ]
+            candidates.extend(sorted(glob.glob("/dev/ttyUSB*")))
+            candidates.extend(sorted(glob.glob("/dev/ttyACM*")))
+
+        seen_real: set[str] = set()
+        resolved: list[str] = []
+        for p in candidates:
+            if not os.path.exists(p):
+                continue
+            rp = os.path.realpath(p)
+            if rp.endswith("ttyAMA10") or rp in seen_real:
+                continue
+            seen_real.add(rp)
+            resolved.append(rp)
+        return resolved
+
+    def _sync_ports(self) -> None:
+        assert serial is not None
+        candidates = self._candidate_ports()
+        with self._lock:
+            open_paths = set(self._ports.keys())
+        for rp in candidates:
+            if rp in open_paths:
+                continue
+            try:
+                ser = serial.Serial(rp, UART_BAUD, timeout=0.05, write_timeout=0.2)
+                with self._lock:
+                    self._ports[rp] = ser
+                logger.info(f"[UART OPEN] Listening on {rp} @ {UART_BAUD} baud")
+            except Exception as e:
+                logger.debug(f"Could not open UART {rp}: {e}")
+
+    def _enqueue_hb(self, hb: dict) -> None:
+        def _put():
+            if not self.queue.full():
+                try:
+                    self.queue.put_nowait(hb)
+                except asyncio.QueueFull:
+                    pass
+        try:
+            self.loop.call_soon_threadsafe(_put)
+        except RuntimeError:
+            pass
+
+    def _handle_line(self, rp: str, raw_line: bytes) -> None:
+        text = raw_line.decode("utf-8", errors="replace").strip()
+        if not text or not text.startswith("{"):
+            return
+        hb = self.tracker.validate_and_parse(text.encode("utf-8"), f"uart:{rp}")
+        if not hb:
+            return
+        controller = hb.get("controller")
+        if controller in ("esp32_locomotion", "esp32_arm"):
+            with self._lock:
+                prev_port = self._controller_port.get(controller)
+                if prev_port != rp:
+                    logger.info(f"[UART BOUND] {controller} identified on {rp}")
+                self._controller_port[controller] = rp
+                self._port_controller[rp] = controller
+            self._enqueue_hb(hb)
+
+    def _run_loop(self) -> None:
+        last_scan = 0.0
+        buffers: Dict[str, bytes] = {}
+        while not self._stop_event.is_set():
+            now = time.monotonic()
+            if now - last_scan >= 2.0:
+                self._sync_ports()
+                last_scan = now
+
+            with self._lock:
+                items = list(self._ports.items())
+
+            if not items:
+                time.sleep(0.2)
+                continue
+
+            did_read = False
+            for rp, ser in items:
+                try:
+                    waiting = getattr(ser, "in_waiting", 0)
+                    if waiting > 0:
+                        chunk = ser.read(waiting)
+                        if chunk:
+                            did_read = True
+                            buf = buffers.get(rp, b"") + chunk
+                            while b"\n" in buf:
+                                line, buf = buf.split(b"\n", 1)
+                                self._handle_line(rp, line)
+                            if len(buf) > 4096:
+                                buf = b""
+                            buffers[rp] = buf
+                except Exception as e:
+                    logger.warning(f"[UART LOST] {rp}: {e}")
+                    with self._lock:
+                        self._ports.pop(rp, None)
+                        ctrl = self._port_controller.pop(rp, None)
+                        if ctrl and self._controller_port.get(ctrl) == rp:
+                            self._controller_port.pop(ctrl, None)
+                    buffers.pop(rp, None)
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+
+            if not did_read:
+                time.sleep(0.01)
+
+    def write_command(self, controller: str, cmd: str) -> bool:
+        with self._lock:
+            rp = self._controller_port.get(controller)
+            ser = self._ports.get(rp) if rp else None
+        if ser is None or not getattr(ser, "is_open", False):
+            return False
+        payload = (cmd.strip() + "\n").encode("utf-8")
+        try:
+            with self._lock:
+                ser.write(payload)
+                ser.flush()
+            return True
+        except Exception as e:
+            logger.warning(f"[UART TX ERROR] {controller} on {rp}: {e}")
+            return False
+
+    def bound_port(self, controller: str) -> str | None:
+        with self._lock:
+            return self._controller_port.get(controller)
 
 
 # ==============================================================================
@@ -508,6 +704,7 @@ async def handle_backend_message(
     esp32_ip: str = ESP32_EXPECTED_IP,
     esp32_port: int = ESP32_UDP_PORT,
     arm_transport=None,
+    uart_mgr: UARTBridgeManager | None = None,
 ):
     msg_type = incoming.get("message_type") or incoming.get("type")
     if msg_type == "PING":
@@ -575,13 +772,16 @@ async def handle_backend_message(
 
             target_ip = tracker.last_sender_ip if (tracker and tracker.last_sender_ip) else esp32_ip
             payload_bytes = udp_cmd.encode("utf-8")
-            if _udp_ready(transport):
+            if uart_mgr and uart_mgr.write_command("esp32_locomotion", udp_cmd):
+                logger.info(f"[UART TX -> ESP32] Forwarded drive '{udp_cmd}' via {uart_mgr.bound_port('esp32_locomotion')}")
+                await _send_command_ack(ws, cmd_id, "EXECUTED")
+            elif _udp_ready(transport) and not (target_ip and target_ip.startswith("uart:")):
                 transport.sendto(payload_bytes, (target_ip, esp32_port))
                 logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{udp_cmd}' to {target_ip}:{esp32_port}")
                 await _send_command_ack(ws, cmd_id, "EXECUTED")
             else:
-                logger.warning(f"UDP transport not ready to forward drive command: {udp_cmd}")
-                await _send_command_ack(ws, cmd_id, "REJECTED", "Pi5 UDP locomotion socket not ready")
+                logger.warning(f"No active UART/UDP locomotion link for command: {udp_cmd}")
+                await _send_command_ack(ws, cmd_id, "REJECTED", "Pi5 locomotion controller link not ready")
 
         elif target in ("arm",):
             targets = incoming.get("targets") or params.get("targets") or []
@@ -612,12 +812,15 @@ async def handle_backend_message(
                     cmd_str = f"{act_id}:STOP"
 
                 payload_bytes = cmd_str.encode("utf-8")
-                if _udp_ready(arm_tx):
+                if uart_mgr and uart_mgr.write_command("esp32_arm", cmd_str):
+                    sent_any = True
+                    logger.info(f"[UART TX -> ESP32-ARM] Forwarded arm '{cmd_str}' via {uart_mgr.bound_port('esp32_arm')}")
+                elif _udp_ready(arm_tx) and not (arm_ip and arm_ip.startswith("uart:")):
                     arm_tx.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
                     sent_any = True
                     logger.info(f"[UDP TX -> ESP32-ARM] Forwarded arm command '{cmd_str}' to {arm_ip}:{ESP32_ARM_UDP_PORT}")
                 else:
-                    logger.warning(f"UDP transport not ready to forward arm command: {cmd_str}")
+                    logger.warning(f"No active UART/UDP arm link for command: {cmd_str}")
 
             if sent_any:
                 await _send_command_ack(ws, cmd_id, "EXECUTED")
@@ -637,7 +840,14 @@ async def handle_backend_message(
             await ws.send(json.dumps(rej_ack))
 
 
-async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_queue: asyncio.Queue, arm_transport=None):
+async def _gateway_session(
+    ws,
+    transport,
+    tracker: ESP32HeartbeatTracker,
+    hb_queue: asyncio.Queue,
+    arm_transport=None,
+    uart_mgr: UARTBridgeManager | None = None,
+):
     sequence = 0
 
     async def rx_loop():
@@ -647,7 +857,7 @@ async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_que
                     incoming = json.loads(raw_msg)
                     if isinstance(incoming, dict):
                         await handle_backend_message(
-                            incoming, ws, transport, tracker, arm_transport=arm_transport
+                            incoming, ws, transport, tracker, arm_transport=arm_transport, uart_mgr=uart_mgr
                         )
                 except Exception as err:
                     logger.error(f"Error handling backend message: {err}")
@@ -689,11 +899,53 @@ async def _gateway_session(ws, transport, tracker: ESP32HeartbeatTracker, hb_que
 # MAIN ASYNC GATEWAY RUNNER
 # ==============================================================================
 
+def _discover_backend_sync(discovery_port: int, timeout_sec: float = 0.85) -> Tuple[str, int] | None:
+    """
+    Broadcast a UDP probe on the local LAN/AP subnet so Pi 5 automatically locates the
+    Windows Control Laptop even if its DHCP IP changed.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(timeout_sec)
+        probe = json.dumps({"type": "ROVER_BACKEND_DISCOVER", "service": "rover_backend"}).encode("utf-8")
+        for target_ip in ("255.255.255.255", "10.42.0.255"):
+            try:
+                sock.sendto(probe, (target_ip, discovery_port))
+            except OSError:
+                pass
+
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            try:
+                data, (sender_ip, _) = sock.recvfrom(1024)
+            except socket.timeout:
+                break
+            except OSError:
+                break
+            try:
+                msg = json.loads(data.decode("utf-8"))
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "ROVER_BACKEND_HERE":
+                port = int(msg.get("port") or BACKEND_PORT)
+                return sender_ip, port
+    finally:
+        sock.close()
+    return None
+
+
+async def discover_backend_host(discovery_port: int = BACKEND_DISCOVERY_PORT) -> Tuple[str, int] | None:
+    return await asyncio.to_thread(_discover_backend_sync, discovery_port)
+
+
 async def run_gateway():
-    ws_url = f"ws://{BACKEND_HOST}:{BACKEND_PORT}/ws/rover"
+    active_host = BACKEND_HOST
+    active_port = BACKEND_PORT
     logger.info("=" * 65)
     logger.info("Raspberry Pi 5 Gateway Client Starting")
-    logger.info(f"Target Backend WebSocket: {ws_url}")
+    logger.info(f"Initial Backend Target: ws://{active_host}:{active_port}/ws/rover")
+    logger.info(f"Auto-Discovery: UDP broadcast port {BACKEND_DISCOVERY_PORT}")
     logger.info("Authentication: Single HTTP Header 'X-Rover-Token'")
     logger.info("UDP: locomotion :4210 | arm :4211 (commands forwarded when ESP32 is alive)")
     logger.info("=" * 65)
@@ -726,7 +978,19 @@ async def run_gateway():
     except Exception as e:
         logger.warning(f"Could not bind Arm UDP listener on 0.0.0.0:{ESP32_ARM_UDP_PORT}: {e}")
 
+    # Start wired UART auto-discovery bridge (Pi 5 GPIO /dev/ttyAMA* & USB-Serial)
+    uart_mgr = UARTBridgeManager(tracker, hb_queue, loop)
+    uart_mgr.start()
+
+    # On initial launch, probe LAN via UDP unless user explicitly pinned ROVER_BACKEND_HOST
+    if not _ENV_BACKEND_HOST:
+        discovered = await discover_backend_host()
+        if discovered:
+            active_host, active_port = discovered
+            logger.info(f"[DISCOVERY] Found Backend automatically at {active_host}:{active_port}")
+
     while True:
+        ws_url = f"ws://{active_host}:{active_port}/ws/rover"
         try:
             logger.info(f"Connecting to Windows Backend at {ws_url}...")
             use_extra_headers = False
@@ -746,7 +1010,7 @@ async def run_gateway():
                         logger.warning(f"Did not receive initial handshake greeting: {e}")
 
                     # 2. Run full-duplex session (RX commands + TX telemetry in parallel)
-                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport, uart_mgr=uart_mgr)
 
             except TypeError:
                 use_extra_headers = True
@@ -756,10 +1020,15 @@ async def run_gateway():
                 async with websockets.connect(ws_url, extra_headers=headers) as ws:
                     logger.info(">>> SUCCESS: Connected to Windows Backend (extra_headers)!")
                     backoff = 1.0
-                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport)
+                    await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport, uart_mgr=uart_mgr)
 
         except (websockets.ConnectionClosed, ConnectionRefusedError, OSError) as e:
             logger.warning(f"Connection unreachable or terminated ({e}). Reconnecting in {backoff:.1f}s...")
+            if not _ENV_BACKEND_HOST:
+                discovered = await discover_backend_host()
+                if discovered and discovered != (active_host, active_port):
+                    active_host, active_port = discovered
+                    logger.info(f"[DISCOVERY] Switched Backend target to {active_host}:{active_port}")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 15.0)
         except Exception as e:

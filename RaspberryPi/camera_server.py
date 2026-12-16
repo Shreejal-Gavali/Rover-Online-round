@@ -49,8 +49,10 @@ CAMERA_HOST = os.getenv("CAMERA_HOST", "0.0.0.0")
 CAMERA_PORT = int(os.getenv("CAMERA_PORT", "8081"))
 CAMERA_WIDTH = int(os.getenv("CAMERA_WIDTH", "640"))
 CAMERA_HEIGHT = int(os.getenv("CAMERA_HEIGHT", "480"))
-CAMERA_FPS = max(5, min(30, int(os.getenv("CAMERA_FPS", "20"))))
-CAMERA_QUALITY = max(30, min(95, int(os.getenv("CAMERA_QUALITY", "70"))))
+# Retuned defaults to satisfy CAC 2027 Rule 16 (<= 4,000 Kbps average link utilization)
+CAMERA_FPS = max(5, min(30, int(os.getenv("CAMERA_FPS", "15"))))
+CAMERA_QUALITY = max(25, min(95, int(os.getenv("CAMERA_QUALITY", "45"))))
+CAMERA_MAX_AVG_KBPS = float(os.getenv("CAMERA_MAX_AVG_KBPS", "3400"))
 IDLE_STOP_SECONDS = float(os.getenv("CAMERA_IDLE_STOP_SECONDS", "20.0"))
 
 SHUTDOWN_EVENT = threading.Event()
@@ -102,6 +104,8 @@ class CameraWorker:
         self._online = False
         self._last_error: Optional[str] = None
         self._active_profile: Optional[str] = None
+        self._bitrate_kbps: float = 0.0
+        self._quality: int = CAMERA_QUALITY
 
     def mark_viewer_active(self) -> None:
         if SHUTDOWN_EVENT.is_set():
@@ -144,6 +148,8 @@ class CameraWorker:
                 "width": CAMERA_WIDTH,
                 "height": CAMERA_HEIGHT,
                 "fps": CAMERA_FPS,
+                "quality": self._quality,
+                "bitrate_kbps": self._bitrate_kbps,
                 "stream_url": f"/stream?cam={self.cam_id}",
                 "snapshot_url": f"/snapshot?cam={self.cam_id}",
                 "error": self._last_error,
@@ -206,7 +212,11 @@ class CameraWorker:
         logger.info("Starting capture worker cam=%d (device=%d)", self.cam_id, self.device_index)
         cap: Optional[cv2.VideoCapture] = None
         frame_interval = 1.0 / CAMERA_FPS
-        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), CAMERA_QUALITY]
+        active_quality = CAMERA_QUALITY
+        window_start = time.monotonic()
+        window_bytes = 0
+        self._bitrate_kbps = 0.0
+        self._quality = active_quality
         first_frame: Optional[Any] = None
         last_logged_error: Optional[str] = None
 
@@ -260,10 +270,29 @@ class CameraWorker:
                     time.sleep(1.0)
                     continue
 
+                encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), active_quality]
                 ok_jpg, buf = cv2.imencode(".jpg", frame, encode_params)
                 if ok_jpg:
                     jpg_bytes = buf.tobytes()
                     last_logged_error = None
+                    window_bytes += len(jpg_bytes)
+                    now_ts = time.monotonic()
+                    window_elapsed = now_ts - window_start
+                    if window_elapsed >= 2.0:
+                        kbps = round((window_bytes * 8.0) / (window_elapsed * 1000.0), 1)
+                        self._bitrate_kbps = kbps
+                        if kbps > CAMERA_MAX_AVG_KBPS and active_quality > 25:
+                            active_quality = max(25, active_quality - 5)
+                            logger.warning(
+                                "cam=%d bitrate %.1f Kbps > %.0f Kbps cap -> stepped JPEG quality to %d",
+                                self.cam_id, kbps, CAMERA_MAX_AVG_KBPS, active_quality,
+                            )
+                        elif kbps < CAMERA_MAX_AVG_KBPS * 0.72 and active_quality < CAMERA_QUALITY:
+                            active_quality = min(CAMERA_QUALITY, active_quality + 2)
+                        self._quality = active_quality
+                        window_start = now_ts
+                        window_bytes = 0
+
                     with self._lock:
                         self._latest_jpeg = jpg_bytes
                         self._frame_seq += 1
@@ -385,6 +414,8 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/health":
+            cams = REGISTRY.list_cameras()
+            total_kbps = round(sum(float(c.get("bitrate_kbps", 0.0) or 0.0) for c in cams), 1)
             self._send_json(
                 200,
                 {
@@ -393,7 +424,10 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
                     "width": CAMERA_WIDTH,
                     "height": CAMERA_HEIGHT,
                     "fps": CAMERA_FPS,
-                    "cameras": REGISTRY.list_cameras(),
+                    "quality": CAMERA_QUALITY,
+                    "max_avg_kbps": CAMERA_MAX_AVG_KBPS,
+                    "bitrate_kbps": total_kbps,
+                    "cameras": cams,
                 },
             )
             return

@@ -8,6 +8,7 @@ import { ArmTab } from './components/ArmTab'
 import { HostNetworkTab } from './components/HostNetworkTab'
 import { LogsTab } from './components/LogsTab'
 import { LoadingScreen } from './components/LoadingScreen'
+import { MissionTimer } from './components/MissionTimer'
 
 type TabId = 'overview' | 'locomotion' | 'arm' | 'host' | 'logs'
 
@@ -25,18 +26,36 @@ function App() {
     ? new Date(state.lastMessageTime).toLocaleTimeString()
     : '—'
 
+  const isAutonomyActive =
+    Boolean(state.modeContext?.autonomy_active) ||
+    state.modeContext?.selected_mode === 'autonomous' ||
+    state.modeContext?.confirmed_mode === 'autonomous'
+
+  const rttLabel = state.latencyMs !== null ? `RTT ${state.latencyMs} MS` : 'RTT --'
+
   const onlineNodesCount = [
     state.pi5Status === 'CONNECTED',
     state.locomotionStatus === 'CONNECTED',
     state.armStatus === 'CONNECTED',
   ].filter(Boolean).length
 
+  const shortStatus = (st: typeof state.pi5Status) =>
+    st === 'CONNECTED'
+      ? 'ON'
+      : st === 'STALE'
+      ? 'STALE'
+      : st === 'CONNECTING'
+      ? 'INIT'
+      : st === 'RECONNECTING'
+      ? 'RETRY'
+      : 'OFF'
+
   const tabs: Array<{ id: TabId; label: string; badge: string }> = [
     { id: 'overview', label: 'OVERVIEW', badge: `${onlineNodesCount}/3` },
     {
       id: 'locomotion',
       label: 'LOCOMOTION',
-      badge: state.commandedDrive.active ? state.commandedDrive.intent : state.locomotionStatus,
+      badge: state.commandedDrive.active ? state.commandedDrive.intent : shortStatus(state.locomotionStatus),
     },
     {
       id: 'arm',
@@ -46,15 +65,15 @@ function App() {
         state.commandedArm.a2.active ||
         state.commandedArm.a3.active
           ? 'ACTIVE'
-          : state.armStatus,
+          : shortStatus(state.armStatus),
     },
     {
       id: 'host',
-      label: 'HOST & NETWORK',
+      label: 'HOST & NET',
       badge:
         typeof state.pi5Metrics?.cpu_temp_c === 'number'
           ? `${state.pi5Metrics.cpu_temp_c.toFixed(0)}°C`
-          : state.pi5Status,
+          : shortStatus(state.pi5Status),
     },
     {
       id: 'logs',
@@ -90,26 +109,37 @@ function App() {
             {state.armingState}
           </span>
 
+          <span className={`gs-pill ${isAutonomyActive ? 'autonomy' : ''}`}>
+            <span className={`gs-dot ${isAutonomyActive ? 'on' : 'off'}`} />
+            {isAutonomyActive ? 'AUTONOMY (HANDS-FREE)' : 'CONTROLLED'}
+          </span>
+
           <span className="gs-pill">{state.systemMode}</span>
+
+          <span className="gs-pill muted">{rttLabel}</span>
 
           <span className="gs-pill muted">{lastUpdateLabel}</span>
         </div>
       </header>
 
       <div className="gs-tabbar-wrap gs-drop-panel gs-drop-2">
-        <nav className="gs-tabbar" aria-label="Ground Station Tabs">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`gs-tab ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              <span>{tab.label}</span>
-              <span className="gs-tab-badge">{tab.badge}</span>
-            </button>
-          ))}
-        </nav>
+        <div className="gs-tabbar-inner">
+          <nav className="gs-tabbar" aria-label="Ground Station Tabs">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`gs-tab ${activeTab === tab.id ? 'active' : ''}`}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span className="gs-tab-badge">{tab.badge}</span>
+              </button>
+            ))}
+          </nav>
+
+          <MissionTimer />
+        </div>
       </div>
 
       <main key={activeTab} className="gs-main">

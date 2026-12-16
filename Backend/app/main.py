@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -49,12 +51,57 @@ set_safety_service(safety_service)
 set_command_service(command_service)
 
 telemetry_service = TelemetryService(state_manager=state_manager, gateway=gateway_mock)
+_main_logger = logging.getLogger("app.main")
+
+
+class _BackendDiscoveryProtocol(asyncio.DatagramProtocol):
+    """Lightweight UDP discovery responder so Pi 5 finds Backend IP automatically."""
+
+    def __init__(self, backend_port: int):
+        self.backend_port = backend_port
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data: bytes, addr):
+        if not self.transport:
+            return
+        try:
+            payload = json.loads(data.decode("utf-8"))
+        except Exception:
+            return
+        if not isinstance(payload, dict) or payload.get("type") != "ROVER_BACKEND_DISCOVER":
+            return
+        reply = json.dumps({
+            "type": "ROVER_BACKEND_HERE",
+            "service": "rover_backend",
+            "port": self.backend_port,
+        }).encode("utf-8")
+        try:
+            self.transport.sendto(reply, addr)
+        except Exception:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 1. Initialize SQLite Database
     await async_db.initialize()
+
+    # 1b. Start optional UDP Backend discovery responder (UDP 8001)
+    discovery_transport = None
+    discovery_port = int(os.getenv("BACKEND_DISCOVERY_PORT", "8001"))
+    try:
+        loop = asyncio.get_running_loop()
+        discovery_transport, _ = await loop.create_datagram_endpoint(
+            lambda: _BackendDiscoveryProtocol(settings.network.backend_port),
+            local_addr=("0.0.0.0", discovery_port),
+            allow_broadcast=True,
+        )
+        _main_logger.info(f"UDP backend discovery listening on 0.0.0.0:{discovery_port}")
+    except Exception as e:
+        _main_logger.warning(f"UDP discovery responder skipped on port {discovery_port}: {e}")
 
     # 2. Watchdog monitoring loop (checks every 250ms)
     async def watchdog_loop():
@@ -101,6 +148,9 @@ async def lifespan(app: FastAPI):
             await simulation_task
         except asyncio.CancelledError:
             pass
+
+    if discovery_transport:
+        discovery_transport.close()
 
 
 app = FastAPI(

@@ -21,6 +21,8 @@ function App() {
     overallStatus,
     armingState,
     activeFault,
+    operationMode,
+    latencyMs,
     wheelRpms,
     wheelEncoders,
     wheelStates,
@@ -29,6 +31,7 @@ function App() {
     armRover,
     disarmRover,
     clearFault,
+    setOperationMode,
     sendDriveCommand,
     sendArmCommand,
     events,
@@ -40,13 +43,45 @@ function App() {
   const [driveSpeed, setDriveSpeed] = useState(0.8);
   const [steeringAngleLimit, setSteeringAngleLimit] = useState(45);
   const [bootDone, setBootDone] = useState(false);
+  const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
+    typeof document !== "undefined" ? !document.hidden && document.hasFocus() : true
+  );
+
+  useEffect(() => {
+    const syncFocus = () => {
+      setIsWindowFocused(!document.hidden && document.hasFocus());
+    };
+    const handleBlur = () => setIsWindowFocused(false);
+    window.addEventListener("focus", syncFocus);
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", syncFocus);
+    return () => {
+      window.removeEventListener("focus", syncFocus);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", syncFocus);
+    };
+  }, []);
+
+  const isAutonomyLocked = operationMode === "AUTONOMY";
+  const isManualControlActive = !isAutonomyLocked && isWindowFocused;
+
+  useEffect(() => {
+    if ((isAutonomyLocked || !isWindowFocused) && isArmed && operatorWsStatus === "CONNECTED") {
+      void sendDriveCommand("STOP", 0);
+      void sendArmCommand([
+        { actuator_id: "a1", target_value: 0, unit: "stop" },
+        { actuator_id: "a2", target_value: 0, unit: "stop" },
+        { actuator_id: "a3", target_value: 0, unit: "stop" },
+      ]);
+    }
+  }, [isAutonomyLocked, isWindowFocused, isArmed, operatorWsStatus, sendDriveCommand, sendArmCommand]);
 
   const handleLoaderComplete = useCallback(() => {
     setBootDone(true);
   }, []);
 
   const { activeKeys, activeMix } = useKeyboardDrive({
-    isTabActive: true,
+    isTabActive: isManualControlActive,
     isArmed,
     speedLimit: driveSpeed,
     steeringLimit: steeringAngleLimit,
@@ -55,7 +90,7 @@ function App() {
   });
 
   const { keyboardActions } = useKeyboardArm({
-    isTabActive: true,
+    isTabActive: isManualControlActive,
     isArmed,
     onSendArmCommand: sendArmCommand,
     onLogEvent: addEvent,
@@ -133,10 +168,23 @@ function App() {
           esp32ArmStatus={esp32ArmStatus}
           armingState={armingState}
           activeFault={activeFault}
+          operationMode={operationMode}
+          latencyMs={latencyMs}
+          onToggleOperationMode={setOperationMode}
           onArm={armRover}
           onDisarm={disarmRover}
           onClearFault={clearFault}
         />
+        {isAutonomyLocked && (
+          <div className="cs-safety-banner cs-banner-autonomy" role="status">
+            AUTONOMY ACTIVE — HANDS-FREE LOCK ENGAGED (MANUAL DRIVE &amp; ARM CONTROLS DISABLED)
+          </div>
+        )}
+        {!isAutonomyLocked && !isWindowFocused && (
+          <div className="cs-safety-banner cs-banner-focus" role="status">
+            WINDOW UNFOCUSED — CONTROLS PAUSED (CLICK WINDOW TO RESUME KEYBOARD DRIVE)
+          </div>
+        )}
       </div>
 
       {/* PANEL 2 (LEFT) & PANEL 3 (RIGHT) */}
@@ -145,7 +193,7 @@ function App() {
           <LocomotionControl
             activeKeys={activeKeys}
             activeMix={activeMix}
-            isArmed={isArmed}
+            isArmed={isArmed && !isAutonomyLocked}
             esp32LocomotionStatus={esp32LocomotionStatus}
             speedLimit={driveSpeed}
             onChangeSpeedLimit={setDriveSpeed}
@@ -162,7 +210,7 @@ function App() {
 
         <div className="cs-drop-panel drop-3 panel-fill">
           <ArmControl
-            isArmed={isArmed}
+            isArmed={isArmed && !isAutonomyLocked}
             esp32ArmStatus={esp32ArmStatus}
             activeFault={activeFault}
             keyboardActions={keyboardActions}

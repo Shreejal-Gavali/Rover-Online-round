@@ -9,6 +9,9 @@ interface HeaderProps {
   esp32ArmStatus?: DeviceConnectionStatus;
   armingState?: "DISARMED" | "ARMED" | "FAULT_LATCHED";
   activeFault?: string | null;
+  operationMode?: "CONTROLLED" | "AUTONOMY";
+  latencyMs?: number | null;
+  onToggleOperationMode?: (nextMode: "CONTROLLED" | "AUTONOMY") => void;
   onArm?: () => void;
   onDisarm?: () => void;
   onClearFault?: () => void;
@@ -23,13 +26,19 @@ export const Header: React.FC<HeaderProps> = ({
   esp32ArmStatus = "DISCONNECTED",
   armingState = "DISARMED",
   activeFault,
+  operationMode = "CONTROLLED",
+  latencyMs = null,
+  onToggleOperationMode,
   onArm,
   onDisarm,
   onClearFault,
 }) => {
+  const isAutonomy = operationMode === "AUTONOMY";
+  const rttHealthy = latencyMs !== null && latencyMs < 150;
+
   return (
     <header className="header-bar top-bar-3col">
-      {/* TOP-LEFT: Arming Controls */}
+      {/* TOP-LEFT: Arming Controls + Controlled/Autonomy Toggle Switch */}
       <div className="top-bar-left">
         <div className="arming-status-group">
           {armingState === "ARMED" ? (
@@ -56,6 +65,26 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isAutonomy}
+          aria-label="Toggle between Controlled and Autonomy mode"
+          className={`cs-mode-toggle ${isAutonomy ? "is-autonomy" : "is-controlled"}`}
+          onClick={() => onToggleOperationMode?.(isAutonomy ? "CONTROLLED" : "AUTONOMY")}
+          title={
+            isAutonomy
+              ? "AUTONOMY active (hands-free lock). Click to switch to CONTROLLED."
+              : "CONTROLLED active (manual). Click to switch to AUTONOMY."
+          }
+        >
+          <span className={`cs-mode-label ${!isAutonomy ? "active" : ""}`}>CTRL</span>
+          <span className="cs-toggle-track">
+            <span className="cs-toggle-thumb" />
+          </span>
+          <span className={`cs-mode-label ${isAutonomy ? "active" : ""}`}>AUTO</span>
+        </button>
       </div>
 
       {/* TOP-MID: Title Only */}
@@ -83,6 +112,16 @@ export const Header: React.FC<HeaderProps> = ({
         <span className={`header-chip ${isOnline(esp32ArmStatus) ? "chip-live" : "chip-muted"}`}>
           <span className="chip-dot" />
           ARM: {isOnline(esp32ArmStatus) ? "ONLINE" : "OFFLINE"}
+        </span>
+
+        <span
+          className={`header-chip cs-rtt-chip ${
+            latencyMs === null ? "chip-muted" : rttHealthy ? "chip-live" : "chip-warn"
+          }`}
+          title="Operator WebSocket Round-Trip Latency"
+        >
+          <span className="chip-dot" />
+          RTT: {latencyMs !== null ? `${latencyMs} ms` : "--"}
         </span>
       </div>
     </header>

@@ -332,14 +332,28 @@ async def operator_websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             data = await websocket.receive_json()
-            safety_engine.record_operator_activity()
             msg_type = data.get("type") or data.get("message_type")
+
+            # Lightweight read-only latency probe (does NOT reset operator watchdog timer)
+            if msg_type == "RTT_PING":
+                await websocket.send_json({"type": "RTT_PONG", "timestamp": data.get("timestamp")})
+                continue
+
+            safety_engine.record_operator_activity()
 
             if msg_type in ("PING", "HEARTBEAT"):
                 await websocket.send_json({"type": "PONG", "timestamp": data.get("timestamp")})
 
             elif msg_type == "DRIVE_COMMAND":
                 try:
+                    from app.api.v1_routes import get_active_state_manager
+                    if get_active_state_manager().is_autonomy_active():
+                        await websocket.send_json({
+                            "type": "COMMAND_SUBMIT_RESULT",
+                            "success": False,
+                            "message": "Blocked: AUTONOMY hands-free mode is active",
+                        })
+                        continue
                     cmd = OperatorDriveCommand(**data.get("command", data))
                     success, msg, event = await command_manager.submit_drive_command(cmd)
                     await websocket.send_json({
@@ -356,6 +370,14 @@ async def operator_websocket_endpoint(websocket: WebSocket):
 
             elif msg_type == "ARM_COMMAND":
                 try:
+                    from app.api.v1_routes import get_active_state_manager
+                    if get_active_state_manager().is_autonomy_active():
+                        await websocket.send_json({
+                            "type": "COMMAND_SUBMIT_RESULT",
+                            "success": False,
+                            "message": "Blocked: AUTONOMY hands-free mode is active",
+                        })
+                        continue
                     cmd = OperatorArmCommand(**data.get("command", data))
                     success, msg, event = await command_manager.submit_arm_command(cmd)
                     await websocket.send_json({
@@ -369,6 +391,35 @@ async def operator_websocket_endpoint(websocket: WebSocket):
                         "type": "COMMAND_ERROR",
                         "error": str(e),
                     })
+
+            elif msg_type == "SET_MODE":
+                try:
+                    from app.api.v1_routes import get_active_state_manager
+                    from app.schemas.telemetry import RoverMode
+                    raw_mode = str(data.get("mode", "full_controlled")).lower()
+                    target_mode = (
+                        RoverMode.AUTONOMOUS
+                        if raw_mode in ("autonomous", "autonomy", "auto")
+                        else RoverMode.FULL_CONTROLLED
+                    )
+                    state_mgr = get_active_state_manager()
+                    ctx = state_mgr.set_operator_mode(target_mode)
+                    snapshot = state_mgr.get_snapshot()
+                    await operator_ws_manager.broadcast(snapshot)
+                    await legacy_ws_manager.broadcast(snapshot)
+                    await rover_ws_manager.broadcast({
+                        "type": "MODE_CHANGE",
+                        "mode": target_mode.value,
+                        "autonomy_active": ctx.autonomy_active,
+                    })
+                    await websocket.send_json({
+                        "type": "MODE_RESULT",
+                        "success": True,
+                        "mode": target_mode.value,
+                        "autonomy_active": ctx.autonomy_active,
+                    })
+                except Exception as e:
+                    await websocket.send_json({"type": "MODE_RESULT", "success": False, "error": str(e)})
 
             elif msg_type == "ARM_ROVER":
                 success, msg = await safety_engine.arm_rover()

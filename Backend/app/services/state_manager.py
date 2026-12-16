@@ -2,7 +2,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, Optional
 from app.core.config import settings
-from app.schemas.telemetry import TelemetryMessage, TelemetryValue
+from app.schemas.telemetry import ModeContext, RoverMode, TelemetryMessage, TelemetryValue
 from app.db.database import Database, get_db
 
 
@@ -22,7 +22,8 @@ class StateManager:
     ):
         self._telemetry: dict[tuple[str, str], TelemetryValue] = {}
         self._last_sequence: dict[tuple[str, str], int] = {}
-        self._mode_context = None
+        self._mode_context: Optional[ModeContext] = None
+        self._operator_mode_override: Optional[ModeContext] = None
         self._last_message_time: datetime | None = None
         self._data_source: str = "hardware"
         self._last_hardware_telemetry_time: float = 0.0
@@ -38,6 +39,20 @@ class StateManager:
 
     def set_pi5_system_metrics(self, metrics: Dict[str, Any]):
         self._pi5_system_metrics = metrics
+
+    def set_operator_mode(self, mode: RoverMode) -> ModeContext:
+        ctx = ModeContext(
+            selected_mode=mode,
+            confirmed_mode=mode,
+            autonomy_active=(mode == RoverMode.AUTONOMOUS),
+        )
+        self._operator_mode_override = ctx
+        self._mode_context = ctx
+        return ctx
+
+    def is_autonomy_active(self) -> bool:
+        ctx = self._operator_mode_override or self._mode_context
+        return bool(ctx and ctx.autonomy_active)
 
     def get_data_source(self) -> str:
         return self._data_source
@@ -110,7 +125,8 @@ class StateManager:
             accepted_samples_dict.append(sample.model_dump(mode="json"))
 
         if accepted > 0:
-            self._mode_context = message.mode_context
+            if self._operator_mode_override is None:
+                self._mode_context = message.mode_context
             self._last_message_time = message.timestamp
 
             # Correction 4: Require valid, accepted hardware telemetry before marking hardware active
@@ -206,6 +222,7 @@ class StateManager:
             "system_metrics": self._pi5_system_metrics,
         }
 
+        active_mode_ctx = self._operator_mode_override or self._mode_context
         return {
             "schema_version": "1.0",
             "message_type": "telemetry_snapshot",
@@ -219,8 +236,8 @@ class StateManager:
                 else None
             ),
             "mode_context": (
-                self._mode_context.model_dump(mode="json")
-                if self._mode_context
+                active_mode_ctx.model_dump(mode="json")
+                if active_mode_ctx
                 else None
             ),
             "telemetry": [
@@ -234,6 +251,7 @@ class StateManager:
         self._telemetry.clear()
         self._last_sequence.clear()
         self._mode_context = None
+        self._operator_mode_override = None
         self._last_message_time = None
         self._data_source = "hardware"
         self._last_hardware_telemetry_time = 0.0

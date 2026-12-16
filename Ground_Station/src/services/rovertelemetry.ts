@@ -125,6 +125,7 @@ export interface GroundStationState {
   hardwareDriveAuthorized: boolean
   activeFault: string | null
   modeContext: ModeContext | null
+  latencyMs: number | null
   dataSource: string
   pi5Metrics: Pi5SystemMetrics | null
   telemetryAgeSeconds: number | null
@@ -153,9 +154,41 @@ const STATUS_POLL_MS = 2000
 const MAX_EVENTS = 150
 
 function resolveUrls() {
+  let queryBackend = ''
+  if (typeof window !== 'undefined' && window.location?.search) {
+    const param = new URLSearchParams(window.location.search).get('backend')?.trim() || ''
+    if (param) {
+      queryBackend = /^https?:\/\//i.test(param) ? param : `http://${param}:8000`
+      try {
+        window.localStorage.setItem('gs_backend_http_url', queryBackend)
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }
+
+  let storedBackend = ''
+  if (!queryBackend && typeof window !== 'undefined') {
+    try {
+      storedBackend = window.localStorage.getItem('gs_backend_http_url') || ''
+    } catch {
+      storedBackend = ''
+    }
+  }
+
+  const hostFallback =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? `http://${window.location.hostname}:8000`
+      : 'http://127.0.0.1:8000'
+
   const httpBaseUrl =
-    (import.meta.env.VITE_ROVER_BACKEND_HTTP_URL as string | undefined) ||
-    'http://127.0.0.1:8000'
+    (
+      (import.meta.env.VITE_ROVER_BACKEND_HTTP_URL as string | undefined) ||
+      (import.meta.env.VITE_ROVER_HTTP_URL as string | undefined) ||
+      queryBackend ||
+      storedBackend ||
+      hostFallback
+    ).replace(/\/+$/, '')
 
   let wsUrl = (import.meta.env.VITE_ROVER_BACKEND_WS_URL as string | undefined) || ''
   if (!wsUrl) {
@@ -333,6 +366,7 @@ export function useGroundStationTelemetry(): GroundStationState {
   const [activeFault, setActiveFault] = useState<string | null>(null)
 
   const [modeContext, setModeContext] = useState<ModeContext | null>(null)
+  const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [dataSource, setDataSource] = useState<string>('hardware')
   const [pi5Metrics, setPi5Metrics] = useState<Pi5SystemMetrics | null>(null)
   const [telemetryAgeSeconds, setTelemetryAgeSeconds] = useState<number | null>(null)
@@ -449,6 +483,7 @@ export function useGroundStationTelemetry(): GroundStationState {
   useEffect(() => {
     let socket: WebSocket | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let rttTimer: ReturnType<typeof setInterval> | null = null
     let stopped = false
 
     const connect = () => {
@@ -464,6 +499,14 @@ export function useGroundStationTelemetry(): GroundStationState {
           if (stopped) return
           socket?.send(JSON.stringify({ type: 'AUTH', token: operatorToken }))
           pushEvent('INFO', 'BACKEND_WS', `Connected to ${wsUrl} (read-only monitor)`)
+
+          if (rttTimer) clearInterval(rttTimer)
+          socket?.send(JSON.stringify({ type: 'RTT_PING', timestamp: new Date().toISOString() }))
+          rttTimer = setInterval(() => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'RTT_PING', timestamp: new Date().toISOString() }))
+            }
+          }, 1500)
         }
 
         socket.onmessage = (evt: MessageEvent) => {
@@ -480,7 +523,15 @@ export function useGroundStationTelemetry(): GroundStationState {
               pushEvent('ERROR', 'BACKEND_WS', `Auth rejected: ${String(raw.message ?? 'Unauthorized')}`)
               return
             }
-            if (raw.type === 'PONG') return
+            if (raw.type === 'PONG' || raw.type === 'RTT_PONG') {
+              if (raw.timestamp) {
+                const sentMs = Date.parse(String(raw.timestamp))
+                if (!Number.isNaN(sentMs)) {
+                  setLatencyMs(Math.max(0, Math.round(Date.now() - sentMs)))
+                }
+              }
+              return
+            }
 
             // Live command lifecycle notifications
             if (raw.cmd_id && raw.current_state && raw.target_subsystem) {
@@ -648,11 +699,16 @@ export function useGroundStationTelemetry(): GroundStationState {
 
         socket.onclose = () => {
           if (stopped) return
+          if (rttTimer) {
+            clearInterval(rttTimer)
+            rttTimer = null
+          }
           setBackendWsStatus('DISCONNECTED')
           setPi5Status('DISCONNECTED')
           setLocomotionStatus('DISCONNECTED')
           setArmStatus('DISCONNECTED')
           setPi5Metrics(null)
+          setLatencyMs(null)
           pushEvent('WARN', 'BACKEND_WS', 'Backend WebSocket disconnected. Reconnecting...')
           reconnectTimer = setTimeout(connect, RECONNECT_DELAY_MS)
         }
@@ -672,6 +728,7 @@ export function useGroundStationTelemetry(): GroundStationState {
     return () => {
       stopped = true
       if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (rttTimer) clearInterval(rttTimer)
       if (socket) {
         socket.onopen = null
         socket.onmessage = null
@@ -767,6 +824,7 @@ export function useGroundStationTelemetry(): GroundStationState {
     hardwareDriveAuthorized,
     activeFault,
     modeContext,
+    latencyMs,
     dataSource,
     pi5Metrics,
     telemetryAgeSeconds,

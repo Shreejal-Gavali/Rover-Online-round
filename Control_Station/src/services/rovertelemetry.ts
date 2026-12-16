@@ -48,11 +48,16 @@ const CONNECTION_TIMEOUT_MS = 5000;
 const MAX_LOG_EVENTS = 200;
 
 export function resolveNetworkConfig(): NetworkConfig {
+  const defaultHttpBase =
+    typeof window !== "undefined" && window.location?.hostname
+      ? `http://${window.location.hostname}:8000`
+      : "http://127.0.0.1:8000";
+
   const httpBaseUrl =
     (typeof import.meta !== "undefined" &&
       (import.meta.env?.VITE_ROVER_BACKEND_HTTP_URL ||
         import.meta.env?.VITE_ROVER_HTTP_URL)) ||
-    "http://127.0.0.1:8000";
+    defaultHttpBase;
 
   let wsUrl =
     (typeof import.meta !== "undefined" &&
@@ -117,6 +122,8 @@ export interface ConnectionAndLogServiceState {
   // Software arming state
   armingState: "DISARMED" | "ARMED" | "FAULT_LATCHED";
   activeFault: string | null;
+  operationMode: "CONTROLLED" | "AUTONOMY";
+  latencyMs: number | null;
 
   // Live 6-wheel telemetry
   wheelRpms: RoverWheelMetrics;
@@ -144,6 +151,7 @@ export interface ConnectionAndLogServiceState {
   armRover: () => Promise<boolean>;
   disarmRover: () => Promise<boolean>;
   clearFault: () => Promise<boolean>;
+  setOperationMode: (mode: "CONTROLLED" | "AUTONOMY") => Promise<boolean>;
   sendDriveCommand: (
     intent: "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP",
     throttle?: number,
@@ -193,6 +201,13 @@ export function useConnectionAndLogService(
   // Software Arming State
   const [armingState, setArmingState] = useState<"DISARMED" | "ARMED" | "FAULT_LATCHED">("DISARMED");
   const [activeFault, setActiveFault] = useState<string | null>(null);
+  const [operationMode, setOperationModeState] = useState<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
+  const operationModeRef = useRef<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    operationModeRef.current = operationMode;
+  }, [operationMode]);
 
   // Telemetry metrics
   const [wheelRpms, setWheelRpms] = useState<RoverWheelMetrics>({});
@@ -359,6 +374,20 @@ export function useConnectionAndLogService(
             }
 
             if (raw.type === "PONG") {
+              if (raw.timestamp) {
+                const sentMs = Date.parse(String(raw.timestamp));
+                if (!Number.isNaN(sentMs)) {
+                  setLatencyMs(Math.max(0, Math.round(Date.now() - sentMs)));
+                }
+              }
+              return;
+            }
+
+            if (raw.type === "MODE_RESULT") {
+              if (raw.success) {
+                const isAuto = Boolean(raw.autonomy_active) || raw.mode === "autonomous";
+                setOperationModeState(isAuto ? "AUTONOMY" : "CONTROLLED");
+              }
               return;
             }
 
@@ -370,6 +399,16 @@ export function useConnectionAndLogService(
             );
 
             setLastMessageReceived(new Date().toISOString());
+
+            // Operation Mode synchronization (Controlled vs Autonomy)
+            if (raw.mode_context && typeof raw.mode_context === "object") {
+              const mc = raw.mode_context;
+              const isAuto =
+                Boolean(mc.autonomy_active) ||
+                mc.selected_mode === "autonomous" ||
+                mc.confirmed_mode === "autonomous";
+              setOperationModeState(isAuto ? "AUTONOMY" : "CONTROLLED");
+            }
 
             // Handle Raspberry Pi 5 Gateway Link Status
             if (raw.gateway_status && typeof raw.gateway_status === "object") {
@@ -572,6 +611,7 @@ export function useConnectionAndLogService(
           setEsp32LocomotionStatus("DISCONNECTED");
           setDataLoggerStatus("DISCONNECTED");
           setPi5SystemMetrics(null);
+          setLatencyMs(null);
 
           let closeReason = `code ${event.code}`;
           if (event.code === 4001) {
@@ -735,6 +775,56 @@ export function useConnectionAndLogService(
     }
   }, [resolvedConfig, addEvent]);
 
+  const setOperationMode = useCallback(
+    async (mode: "CONTROLLED" | "AUTONOMY"): Promise<boolean> => {
+      const backendMode = mode === "AUTONOMY" ? "autonomous" : "full_controlled";
+      const ws = activeSocketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "SET_MODE", mode: backendMode }));
+          setOperationModeState(mode);
+          addEvent(
+            "INFO",
+            "SAFETY",
+            mode === "AUTONOMY"
+              ? "AUTONOMY mode enabled (hands-free lock active)."
+              : "CONTROLLED mode enabled (manual controls unlocked)."
+          );
+          return true;
+        } catch {
+          // Fall through to HTTP POST
+        }
+      }
+
+      try {
+        const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/safety/mode`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ mode: backendMode }),
+        });
+        if (res.ok) {
+          setOperationModeState(mode);
+          addEvent(
+            "INFO",
+            "SAFETY",
+            mode === "AUTONOMY"
+              ? "AUTONOMY mode enabled (hands-free lock active)."
+              : "CONTROLLED mode enabled (manual controls unlocked)."
+          );
+          return true;
+        }
+        return false;
+      } catch (e) {
+        addEvent("ERROR", "SAFETY", `Failed to switch mode: ${e}`);
+        return false;
+      }
+    },
+    [resolvedConfig, addEvent]
+  );
+
   // Command submission actions
   const sendDriveCommand = useCallback(
     async (
@@ -747,6 +837,9 @@ export function useConnectionAndLogService(
         steeringLimitDeg?: number;
       }
     ): Promise<boolean> => {
+      if (operationModeRef.current === "AUTONOMY" && intent !== "STOP") {
+        return false;
+      }
       const linearThrottle =
         mix?.linearThrottle !== undefined
           ? mix.linearThrottle
@@ -840,6 +933,12 @@ export function useConnectionAndLogService(
 
   const sendArmCommand = useCallback(
     async (targets: Array<{ actuator_id: string; target_value: number; unit?: string }>): Promise<boolean> => {
+      if (operationModeRef.current === "AUTONOMY") {
+        const isAllStop = targets.every((t) => t.target_value === 0);
+        if (!isAllStop) {
+          return false;
+        }
+      }
       try {
         const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/commands/arm`, {
           method: "POST",
@@ -878,6 +977,8 @@ export function useConnectionAndLogService(
     pi5SystemMetrics,
     armingState,
     activeFault,
+    operationMode,
+    latencyMs,
     wheelRpms,
     wheelEncoders,
     wheelStates,
@@ -888,6 +989,7 @@ export function useConnectionAndLogService(
     armRover,
     disarmRover,
     clearFault,
+    setOperationMode,
     sendDriveCommand,
     sendArmCommand,
     events,

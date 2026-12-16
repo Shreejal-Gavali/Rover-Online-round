@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.security import get_authenticated_operator
@@ -11,7 +12,7 @@ from app.schemas.command import (
     OperatorArmCommand,
     CommandLifecycleEvent,
 )
-from app.schemas.telemetry import DataLoggerSample
+from app.schemas.telemetry import DataLoggerSample, RoverMode
 from app.safety.safety_engine import safety_engine
 from app.services.command_manager import command_manager
 from app.services.data_logger_service import data_logger_service
@@ -75,6 +76,35 @@ async def disarm_rover(
     return {"status": "SUCCESS", "arming_state": safety_engine.arming_state.value, "message": message}
 
 
+class ModeToggleRequest(BaseModel):
+    mode: RoverMode
+
+
+@router.post("/safety/mode")
+async def set_operation_mode(
+    req: ModeToggleRequest,
+    user: str = Depends(get_authenticated_operator),
+):
+    """Switch operation mode between autonomous (hands-free) and full_controlled (manual)."""
+    from app.api.websocket import operator_ws_manager, legacy_ws_manager, rover_ws_manager
+
+    safety_engine.record_operator_activity()
+    state_mgr = get_active_state_manager()
+    ctx = state_mgr.set_operator_mode(req.mode)
+    snapshot = state_mgr.get_snapshot()
+
+    await operator_ws_manager.broadcast(snapshot)
+    await legacy_ws_manager.broadcast(snapshot)
+    await rover_ws_manager.broadcast({"type": "MODE_CHANGE", "mode": req.mode.value, "autonomy_active": ctx.autonomy_active})
+
+    return {
+        "status": "SUCCESS",
+        "mode": req.mode.value,
+        "autonomy_active": ctx.autonomy_active,
+        "mode_context": ctx.model_dump(mode="json"),
+    }
+
+
 @router.post("/safety/clear-fault")
 async def clear_fault(user: str = Depends(get_authenticated_operator)):
     """Clear latched fault and return system to DISARMED state."""
@@ -93,6 +123,11 @@ async def submit_drive_command(
     Submit an operator high-level drive command (FORWARD, REVERSE, LEFT, RIGHT, STOP).
     Validates safety gates and relays to Pi 5 without performing motor mixing.
     """
+    if get_active_state_manager().is_autonomy_active():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Blocked: AUTONOMY hands-free mode is active",
+        )
     success, message, event = await command_manager.submit_drive_command(cmd)
     if not success and event.current_state.value == "REJECTED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
@@ -108,6 +143,11 @@ async def submit_arm_command(
     Submit an operator robotic arm command.
     Relays actuator targets to Pi 5 gateway.
     """
+    if get_active_state_manager().is_autonomy_active():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Blocked: AUTONOMY hands-free mode is active",
+        )
     success, message, event = await command_manager.submit_arm_command(cmd)
     if not success and event.current_state.value == "REJECTED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
