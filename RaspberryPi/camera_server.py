@@ -10,6 +10,7 @@ Endpoints:
   GET /stream?cam=0      -> Live MJPEG stream (multipart/x-mixed-replace)
   GET /snapshot?cam=0    -> Single JPEG frame
   GET /cameras           -> JSON list of available / detected cameras
+  GET /cameras/rescan    -> Re-scan USB video devices and return camera list
   GET /health            -> JSON health summary
 
 Install dependency on Pi 5:
@@ -27,7 +28,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 try:
@@ -52,6 +53,14 @@ CAMERA_FPS = max(5, min(30, int(os.getenv("CAMERA_FPS", "20"))))
 CAMERA_QUALITY = max(30, min(95, int(os.getenv("CAMERA_QUALITY", "70"))))
 IDLE_STOP_SECONDS = float(os.getenv("CAMERA_IDLE_STOP_SECONDS", "20.0"))
 
+SHUTDOWN_EVENT = threading.Event()
+
+
+def _create_capture(device_index: int) -> cv2.VideoCapture:
+    if sys.platform.startswith("linux"):
+        return cv2.VideoCapture(device_index, cv2.CAP_V4L2)
+    return cv2.VideoCapture(device_index)
+
 
 def parse_camera_indices() -> List[int]:
     """Read explicit CAMERA_INDICES env var or auto-detect connected USB cameras."""
@@ -65,10 +74,10 @@ def parse_camera_indices() -> List[int]:
         if indices:
             return indices
 
-    # Auto-scan Linux V4L2 video nodes (0, 2, 4... or 0..7)
+    # Auto-scan Linux V4L2 video nodes (0..7)
     detected: List[int] = []
     for idx in range(8):
-        cap = cv2.VideoCapture(idx, cv2.CAP_V4L2) if sys.platform.startswith("linux") else cv2.VideoCapture(idx)
+        cap = _create_capture(idx)
         if cap is not None and cap.isOpened():
             ok, _ = cap.read()
             if ok:
@@ -92,8 +101,11 @@ class CameraWorker:
         self._thread: Optional[threading.Thread] = None
         self._online = False
         self._last_error: Optional[str] = None
+        self._active_profile: Optional[str] = None
 
     def mark_viewer_active(self) -> None:
+        if SHUTDOWN_EVENT.is_set():
+            return
         with self._lock:
             self._last_viewer_ts = time.monotonic()
             if not self._running:
@@ -101,15 +113,23 @@ class CameraWorker:
                 self._thread = threading.Thread(target=self._capture_loop, daemon=True)
                 self._thread.start()
 
-    def get_frame(self, timeout: float = 2.0, last_seq: int = -1) -> tuple[Optional[bytes], int]:
+    def get_frame(self, timeout: float = 2.0, last_seq: int = -1) -> Tuple[Optional[bytes], int]:
+        if SHUTDOWN_EVENT.is_set():
+            return None, self._frame_seq
         self.mark_viewer_active()
         deadline = time.monotonic() + timeout
         with self._lock:
-            while self._frame_seq == last_seq and time.monotonic() < deadline:
+            while (
+                not SHUTDOWN_EVENT.is_set()
+                and (self._latest_jpeg is None or self._frame_seq == last_seq)
+                and time.monotonic() < deadline
+            ):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                self._cond.wait(timeout=remaining)
+                self._cond.wait(timeout=min(remaining, 0.5))
+            if SHUTDOWN_EVENT.is_set():
+                return None, self._frame_seq
             return self._latest_jpeg, self._frame_seq
 
     def status_dict(self) -> dict:
@@ -120,6 +140,7 @@ class CameraWorker:
                 "device_index": self.device_index,
                 "device": f"/dev/video{self.device_index}" if sys.platform.startswith("linux") else f"USB#{self.device_index}",
                 "active": self._running and self._online,
+                "profile": self._active_profile,
                 "width": CAMERA_WIDTH,
                 "height": CAMERA_HEIGHT,
                 "fps": CAMERA_FPS,
@@ -133,53 +154,107 @@ class CameraWorker:
             self._running = False
             self._cond.notify_all()
 
-    def _open_capture(self) -> cv2.VideoCapture:
-        if sys.platform.startswith("linux"):
-            cap = cv2.VideoCapture(self.device_index, cv2.CAP_V4L2)
-        else:
-            cap = cv2.VideoCapture(self.device_index)
-        # Hardware MJPEG on USB UVC cameras keeps Pi 5 CPU usage minimal
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
-        cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        return cap
+    def _open_working_capture(self) -> Tuple[Optional[cv2.VideoCapture], Optional[Any], Optional[str]]:
+        """Open camera trying MJPG first, falling back to YUYV/default V4L2 if frame read fails."""
+        profiles = [
+            ("MJPG+size+fps", True, True, True),
+            ("MJPG+size", True, True, False),
+            ("default+size", False, True, False),
+            ("default-native", False, False, False),
+        ]
+
+        for label, use_mjpg, set_size, set_fps in profiles:
+            if SHUTDOWN_EVENT.is_set():
+                return None, None, None
+            cap = _create_capture(self.device_index)
+            if not cap.isOpened():
+                cap.release()
+                continue
+
+            if use_mjpg:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            if set_size:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+            if set_fps:
+                cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                logger.info(
+                    "Camera cam=%d (device=%d) opened with profile '%s' (%dx%d)",
+                    self.cam_id,
+                    self.device_index,
+                    label,
+                    frame.shape[1],
+                    frame.shape[0],
+                )
+                return cap, frame, label
+
+            logger.warning(
+                "Camera cam=%d (device=%d) profile '%s' failed first frame read; trying fallback",
+                self.cam_id,
+                self.device_index,
+                label,
+            )
+            cap.release()
+
+        return None, None, None
 
     def _capture_loop(self) -> None:
         logger.info("Starting capture worker cam=%d (device=%d)", self.cam_id, self.device_index)
         cap: Optional[cv2.VideoCapture] = None
         frame_interval = 1.0 / CAMERA_FPS
         encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), CAMERA_QUALITY]
+        first_frame: Optional[Any] = None
+        last_logged_error: Optional[str] = None
 
         try:
-            while True:
+            while not SHUTDOWN_EVENT.is_set():
                 with self._lock:
                     if not self._running:
                         break
                     if time.monotonic() - self._last_viewer_ts > IDLE_STOP_SECONDS:
                         self._running = False
                         self._online = False
+                        self._latest_jpeg = None
                         logger.info("Pausing idle camera cam=%d (no viewers for %.0fs)", self.cam_id, IDLE_STOP_SECONDS)
                         break
 
                 if cap is None or not cap.isOpened():
                     if cap is not None:
                         cap.release()
-                    cap = self._open_capture()
-                    if not cap.isOpened():
+                    cap, first_frame, profile_name = self._open_working_capture()
+                    if cap is None:
+                        err = f"Unable to open or read from camera device {self.device_index}"
                         with self._lock:
                             self._online = False
-                            self._last_error = f"Unable to open camera device {self.device_index}"
+                            self._last_error = err
+                            self._active_profile = None
+                        if err != last_logged_error:
+                            logger.error("cam=%d: %s", self.cam_id, err)
+                            last_logged_error = err
                         time.sleep(2.0)
                         continue
+                    with self._lock:
+                        self._active_profile = profile_name
 
                 loop_start = time.monotonic()
-                ok, frame = cap.read()
+                if first_frame is not None:
+                    ok, frame = True, first_frame
+                    first_frame = None
+                else:
+                    ok, frame = cap.read()
+
                 if not ok or frame is None:
+                    err = "Frame read failed; retrying USB device"
                     with self._lock:
                         self._online = False
-                        self._last_error = "Frame read failed; retrying USB device"
+                        self._last_error = err
+                    if err != last_logged_error:
+                        logger.warning("cam=%d: %s", self.cam_id, err)
+                        last_logged_error = err
                     cap.release()
                     cap = None
                     time.sleep(1.0)
@@ -188,6 +263,7 @@ class CameraWorker:
                 ok_jpg, buf = cv2.imencode(".jpg", frame, encode_params)
                 if ok_jpg:
                     jpg_bytes = buf.tobytes()
+                    last_logged_error = None
                     with self._lock:
                         self._latest_jpeg = jpg_bytes
                         self._frame_seq += 1
@@ -205,6 +281,8 @@ class CameraWorker:
             with self._lock:
                 self._online = False
                 self._running = False
+                self._latest_jpeg = None
+                self._cond.notify_all()
 
 
 class CameraRegistry:
@@ -219,8 +297,17 @@ class CameraRegistry:
         indices = parse_camera_indices()
         with self._lock:
             for cam_id, dev_idx in enumerate(indices):
-                if cam_id not in self.workers:
+                existing = self.workers.get(cam_id)
+                if existing is None:
                     self.workers[cam_id] = CameraWorker(cam_id=cam_id, device_index=dev_idx)
+                elif existing.device_index != dev_idx:
+                    existing.stop()
+                    self.workers[cam_id] = CameraWorker(cam_id=cam_id, device_index=dev_idx)
+
+            stale_ids = [cid for cid in self.workers if cid >= len(indices)]
+            for cid in stale_ids:
+                self.workers.pop(cid).stop()
+
             return [self.workers[cid].status_dict() for cid in sorted(self.workers.keys())]
 
     def get_worker(self, cam_id: int) -> Optional[CameraWorker]:
@@ -238,6 +325,11 @@ class CameraRegistry:
 
 
 REGISTRY = CameraRegistry()
+
+
+class CameraHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 class CameraRequestHandler(BaseHTTPRequestHandler):
@@ -278,6 +370,15 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _write_mjpeg_frame(self, frame: bytes) -> None:
+        header = (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n"
+            + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+        )
+        self.wfile.write(header + frame + b"\r\n")
+        self.wfile.flush()
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
@@ -311,9 +412,9 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
             if worker is None:
                 self._send_json(404, {"error": f"Camera {cam_id} not found"})
                 return
-            frame, _ = worker.get_frame(timeout=3.0)
+            frame, _ = worker.get_frame(timeout=5.0)
             if frame is None:
-                self._send_json(503, {"error": f"Camera {cam_id} offline or warming up"})
+                self._send_json(503, {"error": f"Camera {cam_id} offline or warming up", "details": worker.status_dict()})
                 return
             self.send_response(200)
             self._send_cors_headers()
@@ -331,6 +432,11 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": f"Camera {cam_id} not found"})
                 return
 
+            first_frame, last_seq = worker.get_frame(timeout=5.0)
+            if first_frame is None:
+                self._send_json(503, {"error": f"Camera {cam_id} failed to produce initial frame", "details": worker.status_dict()})
+                return
+
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -339,20 +445,14 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
 
-            last_seq = -1
             try:
-                while True:
+                self._write_mjpeg_frame(first_frame)
+                while not SHUTDOWN_EVENT.is_set():
                     frame, seq = worker.get_frame(timeout=3.0, last_seq=last_seq)
                     if frame is None or seq == last_seq:
                         continue
                     last_seq = seq
-                    header = (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n"
-                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
-                    )
-                    self.wfile.write(header + frame + b"\r\n")
-                    self.wfile.flush()
+                    self._write_mjpeg_frame(frame)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             return
@@ -361,7 +461,7 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    server = ThreadingHTTPServer((CAMERA_HOST, CAMERA_PORT), CameraRequestHandler)
+    server = CameraHTTPServer((CAMERA_HOST, CAMERA_PORT), CameraRequestHandler)
     logger.info(
         "Raspberry Pi 5 Camera Server listening on http://%s:%d (cams=%s, %dx%d @ %dfps)",
         CAMERA_HOST,
@@ -374,6 +474,7 @@ def main() -> None:
 
     def shutdown_handler(_signum: int, _frame: object) -> None:
         logger.info("Shutting down Pi 5 Camera Server...")
+        SHUTDOWN_EVENT.set()
         REGISTRY.stop_all()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
@@ -383,6 +484,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        SHUTDOWN_EVENT.set()
         REGISTRY.stop_all()
         server.server_close()
 
