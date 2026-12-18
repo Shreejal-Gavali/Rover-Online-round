@@ -600,7 +600,7 @@ export function useGroundStationTelemetry(): GroundStationState {
               pushEvent(
                 nextLoco === 'CONNECTED' ? 'INFO' : 'WARN',
                 'LOCOMOTION',
-                `ESP32 Locomotion -> ${nextLoco}`,
+                `Mega Locomotion -> ${nextLoco}`,
               )
               prevLinksRef.current.loco = nextLoco
             }
@@ -610,7 +610,7 @@ export function useGroundStationTelemetry(): GroundStationState {
               pushEvent(
                 nextArm === 'CONNECTED' ? 'INFO' : 'WARN',
                 'ARM',
-                `ESP32 Arm -> ${nextArm}`,
+                `Mega Arm -> ${nextArm}`,
               )
               prevLinksRef.current.arm = nextArm
             }

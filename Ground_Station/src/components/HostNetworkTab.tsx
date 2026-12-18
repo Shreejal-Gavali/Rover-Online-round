@@ -186,13 +186,18 @@ export const HostNetworkTab: React.FC<HostNetworkTabProps> = ({ state, history }
                 <td className="gs-mono">{pi5Status}</td>
               </tr>
               <tr>
-                <td><strong>ESP32 Locomotion</strong></td>
-                <td className="gs-mono">10.42.0.122 : UDP 4210</td>
+                <td><strong>D-Link DAP-2610 AP</strong></td>
+                <td className="gs-mono">10.42.0.2 · IEEE 802.11 Bridge</td>
+                <td className="gs-mono">{pi5Status === 'CONNECTED' ? 'ACTIVE' : 'STANDBY'}</td>
+              </tr>
+              <tr>
+                <td><strong>Arduino Mega • Drive</strong></td>
+                <td className="gs-mono">USB Serial : 115200 (/dev/ttyACM*)</td>
                 <td className="gs-mono">{locomotionStatus}</td>
               </tr>
               <tr>
-                <td><strong>ESP32 Arm</strong></td>
-                <td className="gs-mono">DHCP : UDP 4211</td>
+                <td><strong>Arduino Mega • Arm</strong></td>
+                <td className="gs-mono">USB Serial : 115200 (/dev/ttyACM*)</td>
                 <td className="gs-mono">{armStatus}</td>
               </tr>
             </tbody>

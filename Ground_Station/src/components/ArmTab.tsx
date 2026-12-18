@@ -118,7 +118,7 @@ export const ArmTab: React.FC<ArmTabProps> = ({ state, history }) => {
         <div className="gs-grid-4">
           <div className="gs-panel-inset">
             <p className="gs-eyebrow">ENDPOINT</p>
-            <div className="gs-kv-val" style={{ marginTop: 6 }}>DHCP : UDP 4211</div>
+            <div className="gs-kv-val" style={{ marginTop: 6 }}>USB Serial : 115200</div>
           </div>
           <div className="gs-panel-inset">
             <p className="gs-eyebrow">HEARTBEAT SEQ</p>

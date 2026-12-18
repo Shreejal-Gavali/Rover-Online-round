@@ -111,7 +111,7 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state, history }) 
                 <div>
                   <div className="gs-kv-row">
                     <span className="gs-kv-label">Endpoint</span>
-                    <span className="gs-kv-val">10.42.0.122 : 4210</span>
+                    <span className="gs-kv-val">USB Serial : 115200</span>
                   </div>
                   <div className="gs-kv-row">
                     <span className="gs-kv-label">Heartbeat Seq</span>

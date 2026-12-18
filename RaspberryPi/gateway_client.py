@@ -225,9 +225,9 @@ class UARTBridgeManager:
         self.queue = queue
         self.loop = loop
         self._lock = threading.Lock()
-        self._ports: Dict[str, Any] = {}          # realpath -> serial.Serial
-        self._controller_port: Dict[str, str] = {} # 'esp32_locomotion' | 'esp32_arm' -> realpath
-        self._port_controller: Dict[str, str] = {} # realpath -> controller name
+        self._ports: Dict[str, Any] = {}               # realpath -> serial.Serial
+        self._controller_port: Dict[str, str] = {}      # 'esp32_locomotion' | 'esp32_arm' -> realpath
+        self._port_controllers: Dict[str, set[str]] = {} # realpath -> set of controllers on this port
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -323,7 +323,7 @@ class UARTBridgeManager:
                 if prev_port != rp:
                     logger.info(f"[UART BOUND] {controller} identified on {rp}")
                 self._controller_port[controller] = rp
-                self._port_controller[rp] = controller
+                self._port_controllers.setdefault(rp, set()).add(controller)
             self._enqueue_hb(hb)
 
     def _run_loop(self) -> None:
@@ -361,9 +361,10 @@ class UARTBridgeManager:
                     logger.warning(f"[UART LOST] {rp}: {e}")
                     with self._lock:
                         self._ports.pop(rp, None)
-                        ctrl = self._port_controller.pop(rp, None)
-                        if ctrl and self._controller_port.get(ctrl) == rp:
-                            self._controller_port.pop(ctrl, None)
+                        ctrls = self._port_controllers.pop(rp, set())
+                        for ctrl in ctrls:
+                            if self._controller_port.get(ctrl) == rp:
+                                self._controller_port.pop(ctrl, None)
                     buffers.pop(rp, None)
                     try:
                         ser.close()

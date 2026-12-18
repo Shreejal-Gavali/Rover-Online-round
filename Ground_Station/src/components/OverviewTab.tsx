@@ -124,7 +124,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
 
           <div className="gs-panel-inset">
             <div className="gs-card-head">
-              <span className="gs-card-title">ESP32 Locomotion</span>
+              <span className="gs-card-title">Arduino Mega • Drive</span>
               <span className={`gs-status-badge ${locomotionStatus === 'CONNECTED' ? 'active' : 'muted'}`}>
                 <span className={`gs-dot ${locomotionStatus === 'CONNECTED' ? 'inverted' : linkDotClass(locomotionStatus)}`} />
                 {locomotionStatus}
@@ -132,7 +132,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Endpoint</span>
-              <span className="gs-kv-val">10.42.0.122 : 4210</span>
+              <span className="gs-kv-val">USB Serial : 115200</span>
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Seq</span>
@@ -142,7 +142,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
 
           <div className="gs-panel-inset">
             <div className="gs-card-head">
-              <span className="gs-card-title">ESP32 Arm</span>
+              <span className="gs-card-title">Arduino Mega • Arm</span>
               <span className={`gs-status-badge ${armStatus === 'CONNECTED' ? 'active' : 'muted'}`}>
                 <span className={`gs-dot ${armStatus === 'CONNECTED' ? 'inverted' : linkDotClass(armStatus)}`} />
                 {armStatus}
@@ -150,7 +150,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Endpoint</span>
-              <span className="gs-kv-val">DHCP : 4211</span>
+              <span className="gs-kv-val">USB Serial : 115200</span>
             </div>
             <div className="gs-kv-row">
               <span className="gs-kv-label">Seq</span>
