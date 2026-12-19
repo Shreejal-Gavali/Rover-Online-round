@@ -20,6 +20,7 @@ Install dependency on Pi 5:
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -76,9 +77,11 @@ def parse_camera_indices() -> List[int]:
         if indices:
             return indices
 
-    # Auto-scan Linux V4L2 video nodes (0..7)
+    # Auto-scan Linux V4L2 video nodes (0..7), skipping nonexistent devices to avoid noisy OpenCV warnings
     detected: List[int] = []
     for idx in range(8):
+        if sys.platform.startswith("linux") and not os.path.exists(f"/dev/video{idx}"):
+            continue
         cap = _create_capture(idx)
         if cap is not None and cap.isOpened():
             ok, _ = cap.read()
@@ -161,12 +164,12 @@ class CameraWorker:
             self._cond.notify_all()
 
     def _open_working_capture(self) -> Tuple[Optional[cv2.VideoCapture], Optional[Any], Optional[str]]:
-        """Open camera trying MJPG first, falling back to YUYV/default V4L2 if frame read fails."""
+        """Open camera trying default V4L2 first (fast, avoids 10s MJPG hangs on UVC cams), falling back to MJPG."""
         profiles = [
-            ("MJPG+size+fps", True, True, True),
-            ("MJPG+size", True, True, False),
             ("default+size", False, True, False),
             ("default-native", False, False, False),
+            ("MJPG+size+fps", True, True, True),
+            ("MJPG+size", True, True, False),
         ]
 
         for label, use_mjpg, set_size, set_fps in profiles:
@@ -249,6 +252,7 @@ class CameraWorker:
                         continue
                     with self._lock:
                         self._active_profile = profile_name
+                        self._last_viewer_ts = time.monotonic()
 
                 loop_start = time.monotonic()
                 if first_frame is not None:
@@ -495,7 +499,19 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    server = CameraHTTPServer((CAMERA_HOST, CAMERA_PORT), CameraRequestHandler)
+    try:
+        server = CameraHTTPServer((CAMERA_HOST, CAMERA_PORT), CameraRequestHandler)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            logger.error(
+                "Port %d is already in use (another camera_server.py is running). "
+                "Stop it first with: sudo fuser -k %d/tcp  (or inspect via: sudo ss -tlnp | grep %d)",
+                CAMERA_PORT,
+                CAMERA_PORT,
+                CAMERA_PORT,
+            )
+            sys.exit(errno.EADDRINUSE)
+        raise
     logger.info(
         "Raspberry Pi 5 Camera Server listening on http://%s:%d (cams=%s, %dx%d @ %dfps)",
         CAMERA_HOST,

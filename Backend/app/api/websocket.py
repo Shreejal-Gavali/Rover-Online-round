@@ -311,10 +311,14 @@ async def operator_websocket_endpoint(websocket: WebSocket):
         return
 
     if auth_data.get("type") != "AUTH" or not verify_operator_token(auth_data.get("token")):
+        client_info = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
+        logger.warning(f"[UI REJECTED] Invalid operator token from {client_info}")
         await websocket.close(code=4003, reason="Unauthorized: invalid operator token")
         return
 
     await operator_ws_manager.connect(websocket)
+    client_info = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
+    logger.info(f"[UI CONNECT] Operator connected from {client_info} (active operators={len(operator_ws_manager.active_operators)})")
     await websocket.send_json({
         "type": "AUTH_SUCCESS",
         "role": "operator",
@@ -435,8 +439,9 @@ async def operator_websocket_endpoint(websocket: WebSocket):
 
     except WebSocketDisconnect:
         operator_ws_manager.disconnect(websocket)
+        logger.info(f"[UI DISCONNECT] Operator disconnected ({client_info}, active operators={len(operator_ws_manager.active_operators)})")
     except Exception as e:
-        logger.error(f"Operator WS error: {e}")
+        logger.error(f"Operator WS error ({client_info}): {e}")
         operator_ws_manager.disconnect(websocket)
 
 
@@ -451,23 +456,27 @@ async def rover_websocket_endpoint(websocket: WebSocket):
     """
     await websocket.accept()
 
+    client_info = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
     # Correction 1: Single authentication method via WebSocket HTTP Header
     auth_hdr = websocket.headers.get("x-rover-token")
     if not auth_hdr or not verify_rover_token(auth_hdr):
+        logger.warning(f"[PI REJECTED] Unauthorized /ws/rover connection from {client_info} (missing/invalid X-Rover-Token)")
         await websocket.close(code=4003, reason="Unauthorized: invalid or missing X-Rover-Token header")
         return
 
     await rover_ws_manager.connect(websocket)
+    logger.info(f"[PI CONNECT] Raspberry Pi 5 CONNECTED from {client_info}")
     await websocket.send_json({
         "type": "AUTH_SUCCESS",
         "role": "pi5_gateway",
         "message": "Rover Gateway connected successfully via header authentication",
     })
 
-    # Broadcast updated connection state to all operators immediately
+    # Reset sequence trackers for the reconnecting Pi/controllers so restarts never trigger false STALE drops
     try:
         from app.api.v1_routes import get_active_state_manager
         state_mgr = get_active_state_manager()
+        state_mgr.reset_sources(("pi5_gateway", "esp32_locomotion", "esp32_arm"))
         connect_snapshot = state_mgr.get_snapshot()
         await operator_ws_manager.broadcast(connect_snapshot)
         await legacy_ws_manager.broadcast(connect_snapshot)
@@ -543,6 +552,15 @@ async def rover_websocket_endpoint(websocket: WebSocket):
 
                     # Always broadcast live snapshot to operators so metrics/states stream in real-time
                     snapshot = state_mgr.get_snapshot()
+                    sm = data.get("system_metrics") if isinstance(data.get("system_metrics"), dict) else {}
+                    devs = snapshot.get("devices") or {}
+                    logger.info(
+                        f"[LIVE] PI={'CONNECTED' if devs.get('pi5_gateway') else 'OFFLINE'} | "
+                        f"LOCO={'CONNECTED' if devs.get('esp32_locomotion') else 'OFFLINE'} | "
+                        f"ARM={'CONNECTED' if devs.get('esp32_arm') else 'OFFLINE'} | "
+                        f"CPU={sm.get('cpu_temp_c', '?')}°C | RAM={sm.get('ram_percent', '?')}% | "
+                        f"seq={data.get('sequence', '?')} | ops={len(operator_ws_manager.active_operators)}"
+                    )
                     await operator_ws_manager.broadcast(snapshot)
                     await legacy_ws_manager.broadcast(snapshot)
                 except Exception as e:
@@ -585,6 +603,7 @@ async def rover_websocket_endpoint(websocket: WebSocket):
         rover_ws_manager.disconnect(websocket)
         safety_engine.set_drive_controller_link(LinkStateEnum.DISCONNECTED)
         safety_engine.set_arm_controller_link(LinkStateEnum.DISCONNECTED)
+        logger.warning(f"[PI DISCONNECT] Raspberry Pi 5 DISCONNECTED from {client_info}")
         try:
             from app.api.v1_routes import get_active_state_manager
             state_mgr = get_active_state_manager()
@@ -594,7 +613,7 @@ async def rover_websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
     except Exception as e:
-        logger.error(f"Rover WS error: {e}")
+        logger.error(f"Rover WS error ({client_info}): {e}")
         rover_ws_manager.disconnect(websocket)
         safety_engine.set_drive_controller_link(LinkStateEnum.DISCONNECTED)
         safety_engine.set_arm_controller_link(LinkStateEnum.DISCONNECTED)

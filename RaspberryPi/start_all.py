@@ -10,6 +10,7 @@ Press Ctrl+C once to stop both cleanly.
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import subprocess
@@ -35,7 +36,8 @@ def main() -> None:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
 
-    procs: list[tuple[str, subprocess.Popen]] = []
+    procs: list[tuple[str, subprocess.Popen | None]] = []
+    disabled: set[str] = set()
     stopping = False
 
     def shutdown_all(_signum=None, _frame=None) -> None:
@@ -45,7 +47,7 @@ def main() -> None:
         stopping = True
         print("\n[LAUNCHER] Stopping gateway and camera server...")
         for name, proc in procs:
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 try:
                     proc.send_signal(signal.SIGINT)
                 except Exception:
@@ -53,6 +55,8 @@ def main() -> None:
 
         deadline = time.monotonic() + 5.0
         for name, proc in procs:
+            if proc is None:
+                continue
             while proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.1)
             if proc.poll() is None:
@@ -70,8 +74,19 @@ def main() -> None:
     try:
         while not stopping:
             for idx, (name, proc) in enumerate(procs):
+                if name in disabled or proc is None:
+                    continue
                 code = proc.poll()
                 if code is not None and not stopping:
+                    if code == errno.EADDRINUSE:
+                        print(
+                            f"[LAUNCHER] {name} stopped: port already in use (exit {code}). "
+                            f"Not restarting in a loop. Free the port first (e.g. sudo fuser -k 8081/tcp) "
+                            f"or inspect via: sudo ss -tlnp | grep 8081"
+                        )
+                        disabled.add(name)
+                        procs[idx] = (name, None)
+                        continue
                     print(f"[LAUNCHER] {name} exited with code {code}; restarting in 2s...")
                     time.sleep(2.0)
                     if stopping:

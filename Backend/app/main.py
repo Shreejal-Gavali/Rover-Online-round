@@ -51,6 +51,11 @@ set_safety_service(safety_service)
 set_command_service(command_service)
 
 telemetry_service = TelemetryService(state_manager=state_manager, gateway=gateway_mock)
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 _main_logger = logging.getLogger("app.main")
 
 
@@ -80,6 +85,9 @@ class _BackendDiscoveryProtocol(asyncio.DatagramProtocol):
         }).encode("utf-8")
         try:
             self.transport.sendto(reply, addr)
+            _main_logger.info(
+                f"[DISCOVERY] Pi probe from {addr[0]}:{addr[1]} -> replied backend port {self.backend_port}"
+            )
         except Exception:
             pass
 
@@ -108,6 +116,7 @@ async def lifespan(app: FastAPI):
         prev_link = safety_engine.gateway_link
         prev_arming = safety_engine.arming_state
         prev_drive = safety_engine.drive_controller_link
+        prev_arm = safety_engine.arm_controller_link
         while True:
             try:
                 await asyncio.sleep(0.25)
@@ -115,10 +124,21 @@ async def lifespan(app: FastAPI):
                 current_link = safety_engine.gateway_link
                 current_arming = safety_engine.arming_state
                 current_drive = safety_engine.drive_controller_link
-                if current_link != prev_link or current_arming != prev_arming or current_drive != prev_drive:
+                current_arm = safety_engine.arm_controller_link
+                if (
+                    current_link != prev_link
+                    or current_arming != prev_arming
+                    or current_drive != prev_drive
+                    or current_arm != prev_arm
+                ):
+                    _main_logger.info(
+                        f"[STATUS CHANGE] PI={current_link.value} | LOCO={current_drive.value} | "
+                        f"ARM={current_arm.value} | ARMING={current_arming.value}"
+                    )
                     prev_link = current_link
                     prev_arming = current_arming
                     prev_drive = current_drive
+                    prev_arm = current_arm
                     await websocket_manager.broadcast(state_manager.get_snapshot())
             except asyncio.CancelledError:
                 break

@@ -149,12 +149,13 @@ class ESP32HeartbeatTracker:
 
         uptime_ms = int(payload.get("uptime_ms", 0))
 
+        transport_label = "MEGA/USB" if sender_ip.startswith("uart:") else "UDP"
         if device == "esp32_arm":
             timed_out = (self.arm_last_heartbeat_time <= 0.0) or ((time.monotonic() - self.arm_last_heartbeat_time) > 3.0)
             if timed_out or (self.arm_last_sequence >= 0 and seq < self.arm_last_sequence):
-                logger.info(f"[ESP32 ARM UDP] Session established / reboot recognized (seq={seq}, last_seq={self.arm_last_sequence})")
+                logger.info(f"[{transport_label} ARM] Connected / session started on {sender_ip} (seq={seq})")
             elif seq == self.arm_last_sequence:
-                logger.warning(f"Rejected duplicate ARM UDP heartbeat seq={seq}")
+                logger.warning(f"Rejected duplicate ARM heartbeat seq={seq} from {sender_ip}")
                 return None
 
             self.arm_last_sequence = seq
@@ -162,7 +163,7 @@ class ESP32HeartbeatTracker:
             self.arm_last_heartbeat_time = time.monotonic()
             self.arm_last_uptime_ms = uptime_ms
 
-            logger.info(f"[ESP32 ARM UDP] Accepted genuine heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
+            logger.debug(f"[{transport_label} ARM] Heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
             return {
                 "type": "CONTROLLER_HEARTBEAT",
                 "controller": "esp32_arm",
@@ -175,9 +176,9 @@ class ESP32HeartbeatTracker:
         else:
             timed_out = (self.last_heartbeat_time <= 0.0) or ((time.monotonic() - self.last_heartbeat_time) > 3.0)
             if timed_out or (self.last_sequence >= 0 and seq < self.last_sequence):
-                logger.info(f"[ESP32 UDP] Session established / reboot recognized (seq={seq}, last_seq={self.last_sequence})")
+                logger.info(f"[{transport_label} LOCO] Connected / session started on {sender_ip} (seq={seq})")
             elif seq == self.last_sequence:
-                logger.warning(f"Rejected duplicate UDP heartbeat seq={seq} (last_seq={self.last_sequence})")
+                logger.warning(f"Rejected duplicate LOCO heartbeat seq={seq} from {sender_ip} (last_seq={self.last_sequence})")
                 return None
 
             self.last_sequence = seq
@@ -185,7 +186,7 @@ class ESP32HeartbeatTracker:
             self.last_heartbeat_time = time.monotonic()
             self.last_uptime_ms = uptime_ms
 
-            logger.info(f"[ESP32 UDP] Accepted genuine heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
+            logger.debug(f"[{transport_label} LOCO] Heartbeat from {sender_ip} (seq={seq}, uptime={uptime_ms}ms)")
             return {
                 "type": "CONTROLLER_HEARTBEAT",
                 "controller": "esp32_locomotion",
@@ -236,9 +237,10 @@ class UARTBridgeManager:
             logger.info("UART bridge disabled (UART_ENABLED=false)")
             return
         if serial is None:
-            logger.warning(
-                "pyserial not installed — UART ESP32 support unavailable. "
-                "Install on Pi 5 with: pip install pyserial"
+            logger.error(
+                "[CRITICAL] pyserial is NOT installed — Arduino Mega USB serial is DISABLED "
+                "(Locomotion and Arm will stay OFFLINE). Install on Pi 5 with: "
+                "sudo apt install -y python3-serial  (or: pip install pyserial)"
             )
             return
         self._thread = threading.Thread(target=self._run_loop, name="uart_bridge", daemon=True)
@@ -873,17 +875,18 @@ async def _gateway_session(
                 while not hb_queue.empty():
                     hb_packet = hb_queue.get_nowait()
                     await ws.send(json.dumps(hb_packet))
-                    logger.info(f"[FORWARD] Dispatched genuine ESP32 heartbeat to backend (seq={hb_packet['sequence']})")
+                    logger.debug(f"[FORWARD] Dispatched heartbeat to backend (ctrl={hb_packet['controller']}, seq={hb_packet['sequence']})")
 
                 sequence += 1
                 packet = build_pi5_telemetry_envelope(sequence, tracker=tracker)
                 await ws.send(json.dumps(packet))
+                uart_note = " (pyserial MISSING!)" if (UART_ENABLED and serial is None) else ""
+                loco_str = f"CONNECTED(seq={tracker.last_sequence})" if packet['devices']['esp32_locomotion'] else "OFFLINE"
+                arm_str = f"CONNECTED(seq={tracker.arm_last_sequence})" if packet['devices']['esp32_arm'] else "OFFLINE"
                 logger.info(
-                    f"[TX seq={sequence}] CPU: {packet['system_metrics']['cpu_temp_c']}°C | "
-                    f"ESP32 Locomotion: {'CONNECTED' if packet['devices']['esp32_locomotion'] else 'OFFLINE'} | "
-                    f"ESP32 Arm: {'CONNECTED' if packet['devices']['esp32_arm'] else 'OFFLINE'} | "
-                    f"RAM: {packet['system_metrics']['ram_used_mb']}/{packet['system_metrics']['ram_total_mb']} MB | "
-                    f"Disk: {packet['system_metrics']['disk_used_gb']}/{packet['system_metrics']['disk_total_gb']} GB"
+                    f"[STATUS] BACKEND=CONNECTED | LOCO={loco_str} | ARM={arm_str}{uart_note} | "
+                    f"CPU={packet['system_metrics']['cpu_temp_c']}°C | "
+                    f"RAM={packet['system_metrics']['ram_percent']}% | seq={sequence}"
                 )
                 await asyncio.sleep(TELEMETRY_INTERVAL_SEC)
         except (websockets.ConnectionClosed, asyncio.CancelledError):
@@ -947,8 +950,8 @@ async def run_gateway():
     logger.info("Raspberry Pi 5 Gateway Client Starting")
     logger.info(f"Initial Backend Target: ws://{active_host}:{active_port}/ws/rover")
     logger.info(f"Auto-Discovery: UDP broadcast port {BACKEND_DISCOVERY_PORT}")
-    logger.info("Authentication: Single HTTP Header 'X-Rover-Token'")
-    logger.info("UDP: locomotion :4210 | arm :4211 (commands forwarded when ESP32 is alive)")
+    logger.info("Primary Controller Link: USB/UART auto-discovery @ 115200 (Arduino Mega)")
+    logger.info("Legacy UDP fallback: locomotion :4210 | arm :4211")
     logger.info("=" * 65)
 
     headers = {"X-Rover-Token": ROVER_TOKEN}
@@ -1021,10 +1024,27 @@ async def run_gateway():
                 async with websockets.connect(ws_url, extra_headers=headers) as ws:
                     logger.info(">>> SUCCESS: Connected to Windows Backend (extra_headers)!")
                     backoff = 1.0
+                    try:
+                        greeting_raw = await asyncio.wait_for(ws.recv(), timeout=4.0)
+                        greeting = json.loads(greeting_raw)
+                        logger.info(f"Backend Handshake Greeting: {greeting.get('message', greeting)}")
+                    except Exception as e:
+                        logger.warning(f"Did not receive initial handshake greeting: {e}")
                     await _gateway_session(ws, transport, tracker, hb_queue, arm_transport=arm_transport, uart_mgr=uart_mgr)
 
         except (websockets.ConnectionClosed, ConnectionRefusedError, OSError) as e:
-            logger.warning(f"Connection unreachable or terminated ({e}). Reconnecting in {backoff:.1f}s...")
+            loco_str = f"CONNECTED(seq={tracker.last_sequence})" if tracker.is_alive() else "OFFLINE"
+            arm_str = f"CONNECTED(seq={tracker.arm_last_sequence})" if tracker.is_arm_alive() else "OFFLINE"
+            uart_note = " (pyserial MISSING!)" if (UART_ENABLED and serial is None) else ""
+            hint = ""
+            if isinstance(e, OSError) and getattr(e, "errno", None) == 113:
+                hint = " -> No route to host: verify laptop IP & set ROVER_BACKEND_HOST=<LAPTOP_IP>"
+            elif isinstance(e, ConnectionRefusedError) or (isinstance(e, OSError) and getattr(e, "errno", None) == 111):
+                hint = " -> Connection refused: make sure Backend (uvicorn :8000) is running & allowed by Windows Firewall"
+            logger.warning(
+                f"[STATUS] BACKEND=OFFLINE ({ws_url}) | LOCO={loco_str} | ARM={arm_str}{uart_note} | "
+                f"retry in {backoff:.1f}s ({e}){hint}"
+            )
             if not _ENV_BACKEND_HOST:
                 discovered = await discover_backend_host()
                 if discovered and discovered != (active_host, active_port):

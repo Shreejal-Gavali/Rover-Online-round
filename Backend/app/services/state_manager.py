@@ -246,6 +246,12 @@ class StateManager:
             ],
         }
 
+    def reset_sources(self, sources: tuple[str, ...]) -> None:
+        """Clear last-seen sequence numbers for reconnecting sources (e.g. Pi gateway restart)."""
+        keys_to_clear = [k for k in self._last_sequence if k[0] in sources]
+        for k in keys_to_clear:
+            self._last_sequence.pop(k, None)
+
     def clear(self) -> None:
         """Clear all stored state."""
         self._telemetry.clear()
