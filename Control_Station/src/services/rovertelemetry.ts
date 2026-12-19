@@ -864,9 +864,14 @@ export function useConnectionAndLogService(
           ? (angularThrottle < 0 ? -steeringLimitDeg : steeringLimitDeg)
           : 0;
 
+      // Invert W/S (FORWARD <-> REVERSE) on the wire to compensate for reversed motor polarity on hardware
+      const wireIntent =
+        intent === "FORWARD" ? "REVERSE" : intent === "REVERSE" ? "FORWARD" : intent;
+      const wireLinearThrottle = linearThrottle === 0 ? 0.0 : -linearThrottle;
+
       const paramsPayload = {
-        intent,
-        linear_throttle: linearThrottle,
+        intent: wireIntent,
+        linear_throttle: wireLinearThrottle,
         angular_throttle: angularThrottle,
         speed_limit_factor: throttle,
         steering_angle_deg: steeringAngleDeg,
