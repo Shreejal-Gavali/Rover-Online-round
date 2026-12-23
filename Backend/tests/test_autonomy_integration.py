@@ -157,3 +157,25 @@ async def test_autonomy_drops_manual_input_but_inhibit_passes(gw):
     await g._handle_via_ros_link({"message_type": "mission_command", "command": "INHIBIT"},
                                  ws, "mission_command")
     assert link.sent == [{"type": "mission", "cmd": "INHIBIT"}]
+
+
+def test_telemetry_with_ros_link_heartbeats_is_valid(gw):
+    """With the ROS link the controller heartbeat samples must still pass the
+    backend schema on every message (they used to carry sequence -1, so only the
+    first message was accepted and the UI showed PI 5: OFFLINE)."""
+    from app.schemas.telemetry import TelemetryMessage
+    from app.services.state_manager import StateManager
+
+    g, link = gw
+    link.mega_ok = link.arm_ok = link.alive = True
+    link.mode_context = lambda: {"selected_mode": "full_controlled",
+                                 "confirmed_mode": "full_controlled", "autonomy_active": False}
+    tracker = g.ESP32HeartbeatTracker()
+    state = StateManager()
+    for seq in (1, 2, 3):
+        env = g.build_pi5_telemetry_envelope(seq, tracker=tracker)
+        names = {s["name"] for s in env["telemetry"]}
+        assert {"esp32_locomotion_heartbeat", "esp32_arm_heartbeat"} <= names
+        res = state.update_detailed(TelemetryMessage(**env))
+        assert res["rejected"] == 0, res["rejection_reasons"]
+    assert state.get_snapshot()["gateway_status"]["telemetry_age_seconds"] is not None

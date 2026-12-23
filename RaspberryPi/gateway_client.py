@@ -583,6 +583,14 @@ def get_uptime_seconds() -> float:
 # TELEMETRY PACKET BUILDER
 # ==============================================================================
 
+def hb_sequence(sequence_num: int, esp32_sequence: int) -> int:
+    """Sequence for a controller heartbeat sample. With the ROS link there is no
+    ESP32 counter (it stays -1): the backend rejects a negative sequence, which
+    made every telemetry message after the first invalid (link STALE, "PI 5:
+    OFFLINE"). Use the envelope's increasing sequence instead."""
+    return sequence_num if ROS_LINK is not None else esp32_sequence
+
+
 def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTracker | None = None) -> dict:
     """
     Build a standard TelemetryMessage v1.0 payload containing real host diagnostics.
@@ -696,7 +704,7 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
             "validity": "valid",
             "timestamp": now_iso,
             "source": "esp32_locomotion",
-            "sequence": tracker.last_sequence,
+            "sequence": hb_sequence(sequence_num, tracker.last_sequence),
         })
 
     if esp32_arm_active and tracker:
@@ -707,7 +715,7 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
             "validity": "valid",
             "timestamp": now_iso,
             "source": "esp32_arm",
-            "sequence": tracker.arm_last_sequence,
+            "sequence": hb_sequence(sequence_num, tracker.arm_last_sequence),
         })
 
     return {
