@@ -7,11 +7,12 @@
 // ROVER COMBINED LOCOMOTION + ROBOTIC ARM FIRMWARE (ARDUINO MEGA 2560 — USB)
 // Connect Mega USB-B directly to Raspberry Pi 5 USB port (/dev/ttyACM0 @ 115200).
 //
-// Locomotion (6 Motors — Axle Order: FL, FR, ML, MR, RL, RR + Steering Servo):
-//   Driver 1 (Front):  FL -> PWM D2, DIR D22 | FR -> PWM D3, DIR D23
-//   Driver 2 (Middle): ML -> PWM D4, DIR D24 | MR -> PWM D5, DIR D25
-//   Driver 3 (Rear):   RL -> PWM D6, DIR D26 | RR -> PWM D7, DIR D27
-//   Steering Servo -> D44  (Timer5 in Servo.h -> keeps D2..D12 HW PWM intact)
+// Locomotion (6 Motors — Axle Order: Front, Middle, Rear + 4 Steering Servos):
+//   Driver 1 (Front):  FR (PWM2/DIR2) -> PWM D2, DIR D53 | FL (PWM1/DIR1) -> PWM D3, DIR D52
+//   Driver 2 (Middle): MR (PWM2/DIR2) -> PWM D4, DIR D51 | ML (PWM1/DIR1) -> PWM D5, DIR D50
+//   Driver 3 (Rear):   RR (PWM2/DIR2) -> PWM D6, DIR D49 | RL (PWM1/DIR1) -> PWM D7, DIR D48
+//   Steering Servos (Timer5 in Servo.h -> keeps D2..D12 HW PWM intact):
+//     FL -> D35 | FR -> D37 | RL -> D39 | RR -> D41
 //
 // Robotic Arm (3 Linear Actuators):
 //   A1 Base   (U/J) -> PWM D8,  DIR D28
@@ -19,18 +20,21 @@
 //   A3 Bucket (O/L) -> PWM D10, DIR D30
 // ==============================================================================
 
-// --- Locomotion Pins (Contiguous: FL, FR, ML, MR, RL, RR) ---
-const uint8_t PIN_PWM_FL = 2;   const uint8_t PIN_DIR_FL = 22;
-const uint8_t PIN_PWM_FR = 3;   const uint8_t PIN_DIR_FR = 23;
+// --- Locomotion Pins (PWM1/DIR1 = Left, PWM2/DIR2 = Right) ---
+const uint8_t PIN_PWM_FL = 3;   const uint8_t PIN_DIR_FL = 52; // Front Left  (PWM1/DIR1)
+const uint8_t PIN_PWM_FR = 2;   const uint8_t PIN_DIR_FR = 53; // Front Right (PWM2/DIR2)
 
-const uint8_t PIN_PWM_ML = 4;   const uint8_t PIN_DIR_ML = 24;
-const uint8_t PIN_PWM_MR = 5;   const uint8_t PIN_DIR_MR = 25;
+const uint8_t PIN_PWM_ML = 5;   const uint8_t PIN_DIR_ML = 50; // Middle Left  (PWM1/DIR1)
+const uint8_t PIN_PWM_MR = 4;   const uint8_t PIN_DIR_MR = 51; // Middle Right (PWM2/DIR2)
 
-const uint8_t PIN_PWM_RL = 6;   const uint8_t PIN_DIR_RL = 26;
-const uint8_t PIN_PWM_RR = 7;   const uint8_t PIN_DIR_RR = 27;
+const uint8_t PIN_PWM_RL = 7;   const uint8_t PIN_DIR_RL = 48; // Rear Left  (PWM1/DIR1)
+const uint8_t PIN_PWM_RR = 6;   const uint8_t PIN_DIR_RR = 49; // Rear Right (PWM2/DIR2)
 
-// --- Front Steering Servo Pin ---
-const uint8_t PIN_SERVO_STEER = 44;
+// --- 4-Corner Steering Servo Pins (Front 2 + Rear 2) ---
+const uint8_t PIN_SERVO_FL = 35; // Front Left
+const uint8_t PIN_SERVO_FR = 37; // Front Right
+const uint8_t PIN_SERVO_RL = 39; // Rear Left
+const uint8_t PIN_SERVO_RR = 41; // Rear Right
 
 // --- Robotic Arm Pins ---
 const uint8_t PWM_A1 = 8;   const uint8_t DIR_A1 = 28; // Base
@@ -58,21 +62,31 @@ const int     SPEED_TURN_SLOW  = 140;
 const uint8_t ARM_SPEED_NORMAL = 255;
 const uint8_t ARM_SPEED_STOP   = 0;
 
-// --- Steering Servo Config ---
-const int  SERVO_CENTER_DEG   = 90;
-const int  SERVO_PHYS_MIN_DEG = 0;
-const int  SERVO_PHYS_MAX_DEG = 180;
-const int  SERVO_MIN_PULSE_US = 500;
-const int  SERVO_MAX_PULSE_US = 2500;
-const bool SERVO_INVERT_DIR   = false;
-const int  DEFAULT_STEER_DEG  = 45;
+// --- Steering Servo Config (per-servo trim & polarity) ---
+const int  SERVO_FL_CENTER_DEG = 90;
+const int  SERVO_FR_CENTER_DEG = 90;
+const int  SERVO_RL_CENTER_DEG = 90;
+const int  SERVO_RR_CENTER_DEG = 90;
+const int  SERVO_PHYS_MIN_DEG  = 0;
+const int  SERVO_PHYS_MAX_DEG  = 180;
+const int  SERVO_MIN_PULSE_US  = 500;
+const int  SERVO_MAX_PULSE_US  = 2500;
+const bool SERVO_FL_INVERT     = false;
+const bool SERVO_FR_INVERT     = false;
+const bool SERVO_RL_INVERT     = false;
+const bool SERVO_RR_INVERT     = false;
+const bool REAR_STEER_COUNTER  = true;  // true = opposite of front (tight turn), false = same (crab)
+const int  DEFAULT_STEER_DEG   = 45;
 
 // --- Serial & Watchdog Timers ---
 const unsigned long SERIAL_BAUD        = 115200UL;
 const unsigned long HEARTBEAT_INTERVAL = 1000UL; // 1 Hz dual heartbeats
 const unsigned long COMMAND_TIMEOUT_MS = 800UL;  // 800 ms deadman failsafe
 
-Servo steerServo;
+Servo servoFL;
+Servo servoFR;
+Servo servoRL;
+Servo servoRR;
 
 unsigned long lastHeartbeatTime  = 0;
 unsigned long lastDriveCmdTime   = 0;
@@ -145,14 +159,22 @@ void setRightSide(int signedPwm) {
   }
 }
 
+void writeSteerServo(Servo &servo, int steerDeg, int centerDeg, bool invert) {
+  int signedSteer = invert ? -steerDeg : steerDeg;
+  int physDeg = constrain(centerDeg + signedSteer, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG);
+  int pulseUs = map(physDeg, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  servo.writeMicroseconds(pulseUs);
+}
+
 void setSteeringAngle(int steerDeg) {
   steerDeg = constrain(steerDeg, -180, 180);
   currentSteerDeg = steerDeg;
 
-  int signedSteer = SERVO_INVERT_DIR ? -steerDeg : steerDeg;
-  int physDeg = constrain(SERVO_CENTER_DEG + signedSteer, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG);
-  int pulseUs = map(physDeg, SERVO_PHYS_MIN_DEG, SERVO_PHYS_MAX_DEG, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
-  steerServo.writeMicroseconds(pulseUs);
+  int rearDeg = REAR_STEER_COUNTER ? -steerDeg : steerDeg;
+  writeSteerServo(servoFL, steerDeg, SERVO_FL_CENTER_DEG, SERVO_FL_INVERT);
+  writeSteerServo(servoFR, steerDeg, SERVO_FR_CENTER_DEG, SERVO_FR_INVERT);
+  writeSteerServo(servoRL, rearDeg,  SERVO_RL_CENTER_DEG, SERVO_RL_INVERT);
+  writeSteerServo(servoRR, rearDeg,  SERVO_RR_CENTER_DEG, SERVO_RR_INVERT);
 }
 
 void driveAllMotors(int leftSignedPwm, int rightSignedPwm) {
@@ -303,7 +325,10 @@ void setup() {
     pinMode(outputPins[i], OUTPUT);
   }
 
-  steerServo.attach(PIN_SERVO_STEER, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  servoFL.attach(PIN_SERVO_FL, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  servoFR.attach(PIN_SERVO_FR, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  servoRL.attach(PIN_SERVO_RL, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  servoRR.attach(PIN_SERVO_RR, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
   stopAllMotors();
   stopAllActuators();
 
