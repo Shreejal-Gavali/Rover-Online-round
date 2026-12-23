@@ -862,11 +862,19 @@ def _drive_to_link(params: dict) -> dict:
     if abs(lin) < 0.01 and intent in ("FORWARD", "REVERSE"):
         # Key-style intent with no throttle (REST clients).
         lin = INTENT_THROTTLE if intent == "FORWARD" else -INTENT_THROTTLE
-    # LEFT/RIGHT alone ("pivot" in the UI): a car-like rover cannot turn on the
-    # spot, and spin steering is a recovery move only. No motion: use W+A / W+D.
-    if intent == "STOP" or abs(lin) < 0.01:
-        lin = ang = 0.0
     steer = -ang if UI_LEFT_IS_NEGATIVE else ang
+    if intent == "STOP":
+        return {"type": "drive", "linear": 0.0, "steer": 0.0}
+    if abs(lin) < 0.01:
+        # A or D alone ("pivot", as in ecad489): steer, inner side stopped, outer
+        # side driving. gateway_link turns this into the rover's tightest curve
+        # (pivot on the inner middle wheel); never spin steering, which stays a
+        # recovery move of the autonomy. Manual only: gateway_link refuses it
+        # in autonomy like any drive.
+        if abs(steer) < 0.05 and intent in ("LEFT", "RIGHT"):
+            steer = INTENT_THROTTLE if intent == "LEFT" else -INTENT_THROTTLE
+        turn = max(-1.0, min(1.0, steer)) if abs(steer) >= 0.05 else 0.0
+        return {"type": "drive", "linear": 0.0, "steer": 0.0, "turn": turn}
     return {"type": "drive", "linear": lin, "steer": steer}
 
 

@@ -101,7 +101,12 @@ def test_drive_conversion_undoes_the_ui_inversion(gw):
     assert g._drive_to_link(ui_drive("REVERSE", 0.5))["linear"] == -0.5
     left = g._drive_to_link(ui_drive("FORWARD", 0.8, ang=-0.65))   # W+A
     assert left["linear"] == 0.8 and left["steer"] == 0.65            # ROS: positive = left
-    assert g._drive_to_link(ui_drive("LEFT", 0.8, ang=-0.8))["linear"] == 0.0   # no pivot
+    # A or D alone (UI "pivot", as in ecad489): a forward tightest-curve turn.
+    assert g._drive_to_link(ui_drive("LEFT", 0.8, ang=-0.8)) == {
+        "type": "drive", "linear": 0.0, "steer": 0.0, "turn": 0.8}          # left
+    assert g._drive_to_link(ui_drive("RIGHT", 0.6, ang=0.6))["turn"] == -0.6  # right
+    assert g._drive_to_link({"intent": "LEFT"})["turn"] == g.INTENT_THROTTLE    # REST key
+    assert "turn" not in g._drive_to_link(ui_drive("FORWARD", 0.8, ang=-0.65))
     assert g._drive_to_link(ui_drive("STOP", 0.0)) == {"type": "drive", "linear": 0.0, "steer": 0.0}
 
 
