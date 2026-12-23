@@ -6,7 +6,7 @@ import type { RoverWheelEncoders, RoverWheelStates } from "../../services/rovert
 import type { DeviceConnectionStatus } from "../../types/status";
 import {
   computeSidePowers,
-  SERVO_ANGLE_LIMITS,
+  STEERING_LIMIT_DEG,
   type DriveIntent,
   type DriveMix,
 } from "../../hooks/useKeyboardDrive";
@@ -19,7 +19,6 @@ interface LocomotionControlProps {
   speedLimit?: number;
   onChangeSpeedLimit?: (val: number) => void;
   steeringAngleLimit?: number;
-  onChangeSteeringAngleLimit?: (val: number) => void;
   wheelRpms?: RoverWheelMetrics;
   wheelEncoders?: RoverWheelEncoders;
   wheelStates?: RoverWheelStates;
@@ -44,8 +43,7 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
   esp32LocomotionStatus = "DISCONNECTED",
   speedLimit = 0.8,
   onChangeSpeedLimit,
-  steeringAngleLimit = 45,
-  onChangeSteeringAngleLimit,
+  steeringAngleLimit = STEERING_LIMIT_DEG,
   wheelRpms,
   wheelEncoders,
   wheelStates,
@@ -215,31 +213,6 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
               </strong>
             </div>
 
-            <div className="steer-pill-group" role="group" aria-label="Servo steering angle limit">
-              {SERVO_ANGLE_LIMITS.map((deg) => {
-                const selected = steeringAngleLimit === deg;
-                return (
-                  <button
-                    key={deg}
-                    type="button"
-                    onClick={() => onChangeSteeringAngleLimit?.(deg)}
-                    style={{
-                      padding: "6px 14px",
-                      fontSize: "13px",
-                      fontWeight: 700,
-                      borderRadius: "5px",
-                      cursor: "pointer",
-                      border: selected ? "1px solid #ffffff" : "1px solid var(--border-subtle)",
-                      backgroundColor: selected ? "#ffffff" : "var(--bg-surface)",
-                      color: selected ? "#060607" : "var(--text-secondary)",
-                      transition: "all 0.15s ease",
-                    }}
-                  >
-                    &plusmn;{deg}&deg;
-                  </button>
-                );
-              })}
-            </div>
           </div>
         </div>
 

@@ -35,9 +35,9 @@ Autonomy integration, 2026-12-23 (branch autonomy-integration):
   mode_context.confirmed_mode is what the rover reports, never the request.
 - Controller heartbeats (esp32_locomotion, esp32_arm) are sent from the ROS
   link: the Mega answers the nav bridge, and its ARM status line is fresh.
-- Drive: the UI inverts W/S on the wire (ROVER_UI_FORWARD_IS_NEGATIVE, default
-  true) and steers with angular_throttle; A/D alone do not move (no pivot on a
-  car-like rover). Arm: held keys are one move, stopped on release or 0.8 s
+- Drive: W = FORWARD with +linear_throttle (no W/S swap since 2026-12-23),
+  steering from angular_throttle; A/D alone is a forward tightest-curve turn
+  (never spin). Every change of drive input is logged as [DRIVE]. Arm: held keys are one move, stopped on release or 0.8 s
   after the last command (gateway_link).
 - Camera: ROVER_CAMERA_LOCK exists while autonomy is active, so camera_server.py
   lets go of the webcam for the ArUco localizer.
@@ -100,9 +100,6 @@ ROVER_LINK_HEARTBEAT_SEC = 0.2
 # The old UI sends negative angular_throttle for a left turn (see the legacy
 # drive code); ROS is positive-left. Check on the bench, flip with this.
 UI_LEFT_IS_NEGATIVE = os.getenv("ROVER_UI_LEFT_IS_NEGATIVE", "true").lower() == "true"
-# rovertelemetry.ts sends linear_throttle negated and FORWARD/REVERSE swapped
-# ("Invert W/S on the wire"). Our Mega is HIGH = forward: undo it here.
-UI_FORWARD_IS_NEGATIVE = os.getenv("ROVER_UI_FORWARD_IS_NEGATIVE", "true").lower() == "true"
 CAMERA_LOCK_FILE = os.getenv("ROVER_CAMERA_LOCK") or os.path.join(
     os.getenv("XDG_RUNTIME_DIR") or "/tmp", "rover_camera_lock")
 INTENT_THROTTLE = float(os.getenv("ROVER_INTENT_THROTTLE", "0.5"))
@@ -864,9 +861,6 @@ def _drive_to_link(params: dict) -> dict:
     intent = str(params.get("intent", "STOP")).upper()
     lin = float(params.get("linear_throttle", 0.0) or 0.0)
     ang = float(params.get("angular_throttle", 0.0) or 0.0)
-    if UI_FORWARD_IS_NEGATIVE:
-        lin = -lin
-        intent = {"FORWARD": "REVERSE", "REVERSE": "FORWARD"}.get(intent, intent)
     if abs(lin) < 0.01 and intent in ("FORWARD", "REVERSE"):
         # Key-style intent with no throttle (REST clients).
         lin = INTENT_THROTTLE if intent == "FORWARD" else -INTENT_THROTTLE

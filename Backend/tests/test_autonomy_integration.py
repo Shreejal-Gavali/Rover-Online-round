@@ -89,10 +89,9 @@ def gw(monkeypatch):
 
 
 def ui_drive(intent, speed, ang=0.0):
-    """rovertelemetry.ts: W/S inverted on the wire."""
+    """rovertelemetry.ts: sent as pressed, W = FORWARD +speed (no W/S swap)."""
     lin = {"FORWARD": speed, "REVERSE": -speed}.get(intent, 0.0)
-    wire = {"FORWARD": "REVERSE", "REVERSE": "FORWARD"}.get(intent, intent)
-    return {"intent": wire, "linear_throttle": -lin if lin else 0.0, "angular_throttle": ang}
+    return {"intent": intent, "linear_throttle": lin, "angular_throttle": ang}
 
 
 def test_drive_conversion_undoes_the_ui_inversion(gw):

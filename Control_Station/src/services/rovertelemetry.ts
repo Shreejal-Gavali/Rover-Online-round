@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { STEERING_LIMIT_DEG } from "../hooks/useKeyboardDrive";
 import type { DeviceConnectionStatus, SystemStatus, Pi5SystemMetrics } from "../types/status";
 import type { LogEvent, EventSeverity, EventSource } from "../types/events";
 import {
@@ -956,7 +957,7 @@ export function useConnectionAndLogService(
           : intent === "RIGHT"
           ? throttle
           : 0.0;
-      const steeringLimitDeg = mix?.steeringLimitDeg ?? 45;
+      const steeringLimitDeg = mix?.steeringLimitDeg ?? STEERING_LIMIT_DEG;
       const steeringAngleDeg =
         mix?.steeringAngleDeg !== undefined
           ? mix.steeringAngleDeg
@@ -964,14 +965,11 @@ export function useConnectionAndLogService(
           ? (angularThrottle < 0 ? -steeringLimitDeg : steeringLimitDeg)
           : 0;
 
-      // Invert W/S (FORWARD <-> REVERSE) on the wire to compensate for reversed motor polarity on hardware
-      const wireIntent =
-        intent === "FORWARD" ? "REVERSE" : intent === "REVERSE" ? "FORWARD" : intent;
-      const wireLinearThrottle = linearThrottle === 0 ? 0.0 : -linearThrottle;
-
+      // Sent as pressed: W = FORWARD, +linear_throttle (the W/S swap is gone,
+      // 2026-12-23; the rover's Mega is DIR HIGH = forward).
       const paramsPayload = {
-        intent: wireIntent,
-        linear_throttle: wireLinearThrottle,
+        intent,
+        linear_throttle: linearThrottle,
         angular_throttle: angularThrottle,
         speed_limit_factor: throttle,
         steering_angle_deg: steeringAngleDeg,

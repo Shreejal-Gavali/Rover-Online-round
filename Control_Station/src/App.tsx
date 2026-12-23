@@ -1,7 +1,7 @@
 import "./App.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionAndLogService } from "./services/rovertelemetry";
-import { useKeyboardDrive, computeSidePowers, type DriveIntent } from "./hooks/useKeyboardDrive";
+import { useKeyboardDrive, computeSidePowers, STEERING_LIMIT_DEG, type DriveIntent } from "./hooks/useKeyboardDrive";
 import { useKeyboardArm } from "./hooks/useKeyboardArm";
 import { Header } from "./components/common/Header";
 import { MissionStrip } from "./components/common/MissionStrip";
@@ -45,7 +45,6 @@ function App() {
 
   const isArmed = armingState === "ARMED";
   const [driveSpeed, setDriveSpeed] = useState(0.8);
-  const [steeringAngleLimit, setSteeringAngleLimit] = useState(45);
   const [bootDone, setBootDone] = useState(false);
   const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
     typeof document !== "undefined" ? !document.hidden && document.hasFocus() : true
@@ -88,7 +87,7 @@ function App() {
     isTabActive: isManualControlActive,
     isArmed,
     speedLimit: driveSpeed,
-    steeringLimit: steeringAngleLimit,
+    steeringLimit: STEERING_LIMIT_DEG,
     onDriveIntent: sendDriveCommand,
     onLogEvent: addEvent,
   });
@@ -206,8 +205,7 @@ function App() {
             esp32LocomotionStatus={esp32LocomotionStatus}
             speedLimit={driveSpeed}
             onChangeSpeedLimit={setDriveSpeed}
-            steeringAngleLimit={steeringAngleLimit}
-            onChangeSteeringAngleLimit={setSteeringAngleLimit}
+            steeringAngleLimit={STEERING_LIMIT_DEG}
             wheelRpms={wheelRpms}
             wheelEncoders={wheelEncoders}
             wheelStates={wheelStates}

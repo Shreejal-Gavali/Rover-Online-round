@@ -3,8 +3,9 @@ import type { EventSeverity, EventSource } from "../types/events";
 
 export type DriveIntent = "FORWARD" | "REVERSE" | "LEFT" | "RIGHT" | "STOP";
 
-export const SERVO_ANGLE_LIMITS = [30, 45, 60, 90, 180] as const;
-export type ServoAngleLimit = (typeof SERVO_ANGLE_LIMITS)[number];
+// The rover's corner steering limit, +-90 deg (2026-12-23). The rover clamps to
+// its own limit (nav_bridge.yaml max_steer_deg); there is no selector any more.
+export const STEERING_LIMIT_DEG = 90;
 
 export interface DriveMix {
   linearThrottle: number;
@@ -74,7 +75,7 @@ function isTextInputElement(target: EventTarget | null): boolean {
 export function resolveDriveCommand(
   keys: DriveKey[],
   speed: number,
-  steeringLimit = 45
+  steeringLimit = STEERING_LIMIT_DEG
 ): { intent: DriveIntent; mix: DriveMix } {
   const hasW = keys.includes("w");
   const hasS = keys.includes("s");
@@ -143,7 +144,7 @@ export function useKeyboardDrive({
   isTabActive = true,
   isArmed = false,
   speedLimit = 0.8,
-  steeringLimit = 45,
+  steeringLimit = STEERING_LIMIT_DEG,
   onDriveIntent,
   onLogEvent,
 }: UseKeyboardDriveProps = {}) {

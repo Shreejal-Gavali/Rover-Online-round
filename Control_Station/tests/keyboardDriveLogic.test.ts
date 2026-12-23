@@ -2,7 +2,7 @@ import { test, expect, describe } from "vitest";
 import {
   resolveDriveCommand,
   computeSidePowers,
-  SERVO_ANGLE_LIMITS,
+  STEERING_LIMIT_DEG,
 } from "../src/hooks/useKeyboardDrive";
 
 class KeyboardDriveEngine {
@@ -150,8 +150,9 @@ describe("WASD Keyboard Drive Engine", () => {
 });
 
 describe("Front Servo Steering + Option 2 Hybrid Differential", () => {
-  test("supports selectable servo angle limits 30, 45, 60, 90, 180 and defaults to 0 deg straight", () => {
-    expect(SERVO_ANGLE_LIMITS).toEqual([30, 45, 60, 90, 180]);
+  test("steering limit is fixed at the rover's +-90 deg (no selector) and defaults to 0 deg straight", () => {
+    expect(STEERING_LIMIT_DEG).toBe(90);
+    expect(resolveDriveCommand(["a"], 0.8).mix.steeringAngleDeg).toBe(-90);
 
     const idle = resolveDriveCommand([], 0.8, 45);
     expect(idle.intent).toBe("STOP");
@@ -162,8 +163,8 @@ describe("Front Servo Steering + Option 2 Hybrid Differential", () => {
     expect(straight.mix.steeringAngleDeg).toBe(0);
   });
 
-  test("applies selected angle limit on turn and resets to 0 deg when A/D is released", () => {
-    for (const limit of SERVO_ANGLE_LIMITS) {
+  test("applies the angle limit on turn and resets to 0 deg when A/D is released", () => {
+    for (const limit of [STEERING_LIMIT_DEG]) {
       const turnLeft = resolveDriveCommand(["w", "a"], 0.8, limit);
       expect(turnLeft.mix.steeringAngleDeg).toBe(-limit);
 

@@ -3,6 +3,7 @@ import {
   resolveDriveCommand,
   type DriveIntent,
   type DriveMix,
+  STEERING_LIMIT_DEG,
 } from "../../hooks/useKeyboardDrive";
 
 interface WasdIndicatorProps {
@@ -29,7 +30,7 @@ export const WasdIndicator: React.FC<WasdIndicatorProps> = ({
   activeMix,
   isArmed = false,
   speedLimit = 0.8,
-  steeringLimit = 45,
+  steeringLimit = STEERING_LIMIT_DEG,
   onSendDriveIntent,
   onHoldMixChange,
 }) => {
