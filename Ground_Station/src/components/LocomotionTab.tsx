@@ -2,6 +2,7 @@ import React from 'react'
 import type { GroundStationState, WheelKey } from '../services/rovertelemetry'
 import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
 import { RockerBogie3D } from './RockerBogie3D'
+import { formatSteerDeg } from '../services/steerCommanded'
 import { TelemetryChart } from './TelemetryChart'
 
 interface LocomotionTabProps {
@@ -39,6 +40,7 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state, history }) 
     locomotionStatus,
     locomotionHeartbeatSeq,
     commandedDrive,
+    steerCommandedDeg,
     wheelRpms,
     wheelEncoders,
     wheelStates,
@@ -64,7 +66,7 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state, history }) 
             locomotionStatus={locomotionStatus}
             leftPower={commandedDrive.leftPwm / 255}
             rightPower={commandedDrive.rightPwm / 255}
-            steerAngleDeg={commandedDrive.steeringAngleDeg}
+            steerCommandedDeg={steerCommandedDeg}
             wheelStates={wheelStates}
             activeDirection={commandedDrive.label}
           />
@@ -86,11 +88,13 @@ export const LocomotionTab: React.FC<LocomotionTabProps> = ({ state, history }) 
                 <div className="gs-metric-sub">{commandedDrive.rightPercent}%</div>
               </div>
               <div className="gs-panel-inset">
-                <p className="gs-eyebrow">STEERING SERVO</p>
+                <p className="gs-eyebrow">STEERING (COMMANDED)</p>
                 <div className="gs-metric-big" style={{ fontSize: 18, marginTop: 6 }}>
-                  {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+                  FL {formatSteerDeg(steerCommandedDeg, 0)} • FR {formatSteerDeg(steerCommandedDeg, 1)}
                 </div>
-                <div className="gs-metric-sub">GPIO 4 • ±{commandedDrive.steeringLimitDeg}°</div>
+                <div className="gs-metric-sub">
+                  RL {formatSteerDeg(steerCommandedDeg, 2)} • RR {formatSteerDeg(steerCommandedDeg, 3)} • 90° = straight
+                </div>
               </div>
             </div>
 

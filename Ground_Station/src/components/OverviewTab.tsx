@@ -3,6 +3,7 @@ import type { GroundStationState, LinkStatus } from '../services/rovertelemetry'
 import type { GsTelemetryHistory } from '../hooks/useTelemetryHistory'
 import { TelemetryChart } from './TelemetryChart'
 import { CameraFeedPanel } from './CameraFeedPanel'
+import { STEER_CORNERS, formatSteerDeg } from '../services/steerCommanded'
 
 interface OverviewTabProps {
   state: GroundStationState
@@ -37,6 +38,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
     locomotionHeartbeatSeq,
     armHeartbeatSeq,
     commandedDrive,
+    steerCommandedDeg,
     commandedArm,
     commandHistory,
     events,
@@ -77,10 +79,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
             <p className="gs-eyebrow">CONTROL</p>
             <div className="gs-metric-big" style={{ marginTop: 6, fontSize: 18 }}>{controlModeLabel}</div>
             <div className="gs-metric-sub">
-              {isAutonomyActive ? 'Hands-Free Active' : confirmedModeDetail} • Steer:{' '}
-              {commandedDrive.steeringAngleDeg > 0
-                ? `+${commandedDrive.steeringAngleDeg}°`
-                : `${commandedDrive.steeringAngleDeg}°`}
+              {isAutonomyActive ? 'Hands-Free Active' : confirmedModeDetail} • Steer cmd:{' '}
+              {STEER_CORNERS.map((c, i) => `${c} ${formatSteerDeg(steerCommandedDeg, i)}`).join(' ')}
             </div>
           </div>
 
@@ -181,9 +181,9 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ state, history, onSele
             <span className="gs-kv-val">{commandedDrive.rightPercent}% ({commandedDrive.rightPwm})</span>
           </div>
           <div className="gs-kv-row">
-            <span className="gs-kv-label">Steering Servo</span>
+            <span className="gs-kv-label">Steering (commanded)</span>
             <span className="gs-kv-val">
-              {commandedDrive.steeringAngleDeg > 0 ? `+${commandedDrive.steeringAngleDeg}°` : `${commandedDrive.steeringAngleDeg}°`}
+              {STEER_CORNERS.map((c, i) => `${c} ${formatSteerDeg(steerCommandedDeg, i)}`).join(' • ')}
             </span>
           </div>
         </div>

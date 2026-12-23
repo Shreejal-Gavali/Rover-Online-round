@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { RoverWheelMetrics } from "./RoverTopDown";
 import type { DeviceConnectionStatus } from "../../types/status";
+import {
+  STEER_CORNERS,
+  formatSteerDeg,
+  isSteering,
+  steerHeadingRad,
+  type SteerAngles,
+} from "../../services/steerCommanded";
 
 interface Rover3DProps {
   wheelRpms?: RoverWheelMetrics;
@@ -11,8 +18,8 @@ interface Rover3DProps {
   esp32LocomotionStatus?: DeviceConnectionStatus;
   leftPower?: number;
   rightPower?: number;
-  steerAngleDeg?: number;
-  steerLimitDeg?: number;
+  // Commanded servo angles FL, FR, RL, RR (90 = straight); null = unknown
+  steerCommandedDeg?: SteerAngles | null;
 }
 
 interface Vec3 {
@@ -79,7 +86,7 @@ export const Rover3D: React.FC<Rover3DProps> = ({
   esp32LocomotionStatus = "DISCONNECTED",
   leftPower = 0,
   rightPower = 0,
-  steerAngleDeg = 0,
+  steerCommandedDeg = null,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isConnected = esp32LocomotionStatus === "CONNECTED";
@@ -87,7 +94,7 @@ export const Rover3D: React.FC<Rover3DProps> = ({
   const telemetryRef = useRef({
     leftPower,
     rightPower,
-    steerAngleDeg,
+    steerCommandedDeg,
     isConnected,
     wheelStates,
     wheelRpms,
@@ -98,13 +105,13 @@ export const Rover3D: React.FC<Rover3DProps> = ({
     telemetryRef.current = {
       leftPower,
       rightPower,
-      steerAngleDeg,
+      steerCommandedDeg,
       isConnected,
       wheelStates,
       wheelRpms,
       activeDirection,
     };
-  }, [leftPower, rightPower, steerAngleDeg, isConnected, wheelStates, wheelRpms, activeDirection]);
+  }, [leftPower, rightPower, steerCommandedDeg, isConnected, wheelStates, wheelRpms, activeDirection]);
 
   const cameraRef = useRef({
     yaw: -0.62,
@@ -127,7 +134,8 @@ export const Rover3D: React.FC<Rover3DProps> = ({
     let wheelAngleL = 0;
     let wheelAngleR = 0;
     let groundOffsetZ = 0;
-    let smoothSteer = 0;
+    // Per corner FL, FR, RL, RR: drawing angle, + = toward +x (right)
+    const smoothSteer = [0, 0, 0, 0];
     let phaseTime = 0;
 
     const renderFrame = (now: number) => {
@@ -157,7 +165,11 @@ export const Rover3D: React.FC<Rover3DProps> = ({
       wheelAngleL += t.leftPower * dt * 6.5;
       wheelAngleR += t.rightPower * dt * 6.5;
       groundOffsetZ = (groundOffsetZ + avgPwr * dt * 1.45) % 0.5;
-      smoothSteer += ((t.steerAngleDeg * Math.PI) / 180 - smoothSteer) * Math.min(1, dt * 12);
+      for (let i = 0; i < 4; i++) {
+        // Commanded heading is + = left; this view turns a wheel right for +.
+        const target = -steerHeadingRad(t.steerCommandedDeg, i);
+        smoothSteer[i] += (target - smoothSteer[i]) * Math.min(1, dt * 12);
+      }
 
       const cam = cameraRef.current;
       const yaw = cam.yaw;
@@ -355,32 +367,6 @@ export const Rover3D: React.FC<Rover3DProps> = ({
         },
       });
 
-      // Front Servo Steering Tie-Rod connecting FL <-> FR
-      const steerL = proj({ x: -0.80, y: 0.38 + suspBounceL, z: 0.86 });
-      const steerR = proj({ x: 0.80, y: 0.38 - suspBounceL, z: 0.86 });
-      const steerPod = proj({
-        x: Math.sin(smoothSteer) * 0.08,
-        y: 0.42 + chassisHeave,
-        z: 0.88,
-      });
-      drawables.push({
-        depth: (steerL.depth + steerR.depth) / 2,
-        draw: () => {
-          ctx.strokeStyle = Math.abs(t.steerAngleDeg) > 0 ? "#22c55e" : "#a1a1aa";
-          ctx.lineWidth = Math.max(1.8, dpr * 2.0);
-          ctx.beginPath();
-          ctx.moveTo(steerL.x, steerL.y);
-          ctx.lineTo(steerPod.x, steerPod.y);
-          ctx.lineTo(steerR.x, steerR.y);
-          ctx.stroke();
-
-          ctx.fillStyle = Math.abs(t.steerAngleDeg) > 0 ? "#22c55e" : "#ffffff";
-          ctx.beginPath();
-          ctx.arc(steerPod.x, steerPod.y, Math.max(3, dpr * 3.5), 0, Math.PI * 2);
-          ctx.fill();
-        },
-      });
-
       // Helper for 3D Rocker-Bogie Linkages
       const addStrut = (a: Vec3, b: Vec3, color: string, width = 3) => {
         const pa = proj(a);
@@ -519,13 +505,14 @@ export const Rover3D: React.FC<Rover3DProps> = ({
       };
 
       // Add all 6 wheels
-      addWheel3D("fl", { x: -0.82, y: 0.24 + suspBounceL, z: 0.86 }, wheelAngleL, smoothSteer, t.leftPower);
+      // Four steering servos (FL, FR, RL, RR); the middle wheels do not steer.
+      addWheel3D("fl", { x: -0.82, y: 0.24 + suspBounceL, z: 0.86 }, wheelAngleL, smoothSteer[0], t.leftPower);
       addWheel3D("ml", { x: -0.82, y: 0.24 - suspBounceL * 0.7, z: -0.02 }, wheelAngleL, 0, t.leftPower);
-      addWheel3D("rl", { x: -0.82, y: 0.24 + suspBounceL * 0.6, z: -0.86 }, wheelAngleL, 0, t.leftPower);
+      addWheel3D("rl", { x: -0.82, y: 0.24 + suspBounceL * 0.6, z: -0.86 }, wheelAngleL, smoothSteer[2], t.leftPower);
 
-      addWheel3D("fr", { x: 0.82, y: 0.24 + suspBounceR, z: 0.86 }, wheelAngleR, smoothSteer, t.rightPower);
+      addWheel3D("fr", { x: 0.82, y: 0.24 + suspBounceR, z: 0.86 }, wheelAngleR, smoothSteer[1], t.rightPower);
       addWheel3D("mr", { x: 0.82, y: 0.24 - suspBounceR * 0.7, z: -0.02 }, wheelAngleR, 0, t.rightPower);
-      addWheel3D("rr", { x: 0.82, y: 0.24 + suspBounceR * 0.6, z: -0.86 }, wheelAngleR, 0, t.rightPower);
+      addWheel3D("rr", { x: 0.82, y: 0.24 + suspBounceR * 0.6, z: -0.86 }, wheelAngleR, smoothSteer[3], t.rightPower);
 
       // Painter's algorithm sort (far -> near)
       drawables.sort((a, b) => a.depth - b.depth);
@@ -597,8 +584,11 @@ export const Rover3D: React.FC<Rover3DProps> = ({
         <span style={{ color: isConnected ? "#22c55e" : "#ef4444", fontWeight: 700 }}>
           {isConnected ? "6 MOTORS READY" : "NOT CONNECTED"}
         </span>
-        <span style={{ color: steerAngleDeg !== 0 ? "#22c55e" : "#e4e4e7", fontWeight: 700 }}>
-          SERVO: {steerAngleDeg > 0 ? `+${steerAngleDeg}°` : `${steerAngleDeg}°`}
+        <span
+          style={{ color: isSteering(steerCommandedDeg) ? "#22c55e" : "#e4e4e7", fontWeight: 700 }}
+          title="Commanded servo angles (no position feedback), 90° = straight"
+        >
+          COMMANDED {STEER_CORNERS.map((c, i) => `${c} ${formatSteerDeg(steerCommandedDeg, i)}`).join(" · ")}
         </span>
       </div>
     </div>

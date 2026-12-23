@@ -39,6 +39,10 @@ Autonomy integration, 2026-12-23 (branch autonomy-integration):
   steering from angular_throttle; A/D alone is a forward tightest-curve turn
   (never spin). Every change of drive input is logged as [DRIVE]. Arm: held keys are one move, stopped on release or 0.8 s
   after the last command (gateway_link).
+- Steering: the 4 servo angles the nav bridge commanded to the Mega (FL FR RL
+  RR, 90 = straight, no position feedback) go to the backend as a small
+  STEER_COMMANDED message as soon as they change, and in every telemetry
+  envelope as steer_commanded (null = unknown).
 - Camera: ROVER_CAMERA_LOCK exists while autonomy is active, so camera_server.py
   lets go of the webcam for the ArUco localizer.
 """
@@ -736,6 +740,8 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
         },
         # One-way: mission state, pose, hazard cells, arm status, sensor ages.
         "autonomy": (ROS_LINK.telemetry if ROS_LINK and ROS_LINK.alive else None),
+        # Commanded servo angles FL FR RL RR (90 = straight); None = unknown.
+        "steer_commanded": ROS_LINK.steer_commanded if ROS_LINK else None,
         "telemetry": samples,
     }
 
@@ -772,6 +778,8 @@ class RosLink:
         self.last_ack: dict | None = None
         self.selected_mode: str | None = None   # last MODE_CHANGE request
         self.hb_seq = 0
+        self.steer: list[float] | None = None    # commanded FL FR RL RR, 90 = straight
+        self.steer_changed = asyncio.Event()
 
     async def start(self, loop):
         self.transport, _ = await loop.create_datagram_endpoint(
@@ -782,10 +790,31 @@ class RosLink:
         if msg.get("type") == "telemetry":
             self.telemetry, self.telemetry_time = msg, time.monotonic()
             self._update_camera_lock()
+            self._set_steer(msg.get("steer_commanded_deg"))
+        elif msg.get("type") == "steer":
+            self._set_steer(msg.get("commanded_deg"))
         elif msg.get("type") == "ack":
             self.last_ack = msg
             if not msg.get("ok"):
                 logger.warning(f"[ROS LINK] {msg.get('for')} dropped: {msg.get('reason')}")
+
+    def _set_steer(self, value):
+        ok = (isinstance(value, list) and len(value) == 4
+              and all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in value))
+        value = [float(a) for a in value] if ok else None
+        if value != self.steer:
+            self.steer = value
+            self.steer_changed.set()
+
+    @property
+    def steer_commanded(self) -> list[float] | None:
+        """Last commanded servo angles, or None when unknown or the link is down."""
+        return self.steer if self.alive else None
+
+    def steer_message(self) -> dict:
+        return {"message_type": "STEER_COMMANDED", "source": "pi5_gateway",
+                "commanded_deg": self.steer_commanded,
+                "timestamp": datetime.now(timezone.utc).isoformat()}
 
     @property
     def alive(self) -> bool:
@@ -1232,11 +1261,24 @@ async def _gateway_session(
         except asyncio.CancelledError:
             pass
 
+    async def steer_forward():
+        # Commanded servo angles to the backend as soon as they change (one small
+        # message each, at most ~10/s from gateway_link), not only every telemetry.
+        try:
+            ROS_LINK.steer_changed.set()           # the current value on (re)connect
+            while True:
+                await ROS_LINK.steer_changed.wait()
+                ROS_LINK.steer_changed.clear()
+                await ws.send(json.dumps(ROS_LINK.steer_message()))
+        except (websockets.ConnectionClosed, asyncio.CancelledError):
+            pass
+
     rx_task = asyncio.create_task(rx_loop())
     tx_task = asyncio.create_task(tx_loop())
     tasks = [rx_task, tx_task]
     if ROS_LINK is not None:
         tasks.append(asyncio.create_task(link_heartbeat()))
+        tasks.append(asyncio.create_task(steer_forward()))
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()

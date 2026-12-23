@@ -25,6 +25,10 @@ class StateManager:
         self._mode_context: Optional[ModeContext] = None   # as the Pi reports it
         self._operator_selected: Optional[RoverMode] = None
         self._autonomy: Optional[Dict[str, Any]] = None
+        # Commanded steering servo angles FL, FR, RL, RR (90 = straight) as the
+        # Pi reports them; None = unknown. No position feedback exists.
+        self._steer_commanded: Optional[list] = None
+        self._steer_time: float = 0.0
         self._last_message_time: datetime | None = None
         self._data_source: str = "hardware"
         self._last_hardware_telemetry_time: float = 0.0
@@ -55,6 +59,22 @@ class StateManager:
     def set_autonomy(self, autonomy: Any) -> None:
         """One-way mission telemetry from the rover (state, cycle, time left, faults)."""
         self._autonomy = autonomy if isinstance(autonomy, dict) else None
+
+    def set_steer_commanded(self, value: Any) -> bool:
+        """Store the Pi's commanded servo angles; returns True if they changed."""
+        ok = (isinstance(value, list) and len(value) == 4
+              and all(isinstance(a, (int, float)) and not isinstance(a, bool) for a in value))
+        new = [float(a) for a in value] if ok else None
+        changed = new != self._steer_commanded
+        self._steer_commanded = new
+        self._steer_time = time.time()
+        return changed
+
+    def steer_commanded(self) -> dict:
+        return {
+            "commanded_deg": self._steer_commanded,
+            "age_seconds": round(time.time() - self._steer_time, 2) if self._steer_time else None,
+        }
 
     def mode_context(self) -> ModeContext:
         pi = self._mode_context
@@ -259,6 +279,7 @@ class StateManager:
                 else None
             ),
             "autonomy": self._autonomy,
+            "steer_commanded": self.steer_commanded(),
             "telemetry": [
                 sample.model_dump(mode="json")
                 for sample in self._telemetry.values()
@@ -278,6 +299,8 @@ class StateManager:
         self._mode_context = None
         self._operator_selected = None
         self._autonomy = None
+        self._steer_commanded = None
+        self._steer_time = 0.0
         self._last_message_time = None
         self._data_source = "hardware"
         self._last_hardware_telemetry_time = 0.0

@@ -282,6 +282,16 @@ async def _dispatch_to_pi(packet: dict[str, Any]) -> bool:
     return False
 
 
+async def _steer_unknown():
+    """Pi gone: the screens must show '--', never the last angles."""
+    from app.api.v1_routes import get_active_state_manager
+    state_mgr = get_active_state_manager()
+    state_mgr.set_steer_commanded(None)
+    msg = {"message_type": "steer_commanded", **state_mgr.steer_commanded()}
+    await operator_ws_manager.broadcast(msg)
+    await legacy_ws_manager.broadcast(msg)
+
+
 async def _broadcast_to_operator(msg: dict[str, Any]):
     await operator_ws_manager.broadcast(msg)
     await legacy_ws_manager.broadcast(msg)
@@ -562,6 +572,8 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                     if "mode_context" in data:
                         state_mgr.set_pi_mode_context(data.get("mode_context"))
                     state_mgr.set_autonomy(data.get("autonomy"))
+                    if "steer_commanded" in data:
+                        state_mgr.set_steer_commanded(data.get("steer_commanded"))
 
                     telemetry_msg = TelemetryMessage(**data) if "schema_version" in data else None
                     if telemetry_msg:
@@ -630,6 +642,16 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                 except Exception as e:
                     logger.error(f"Error ingesting hardware telemetry from Pi: {e}")
 
+            elif msg_type == "STEER_COMMANDED":
+                # Commanded steering servo angles, sent by the Pi when they change:
+                # straight on to the screens (small message, no DB write).
+                from app.api.v1_routes import get_active_state_manager
+                state_mgr = get_active_state_manager()
+                state_mgr.set_steer_commanded(data.get("commanded_deg"))
+                msg = {"message_type": "steer_commanded", **state_mgr.steer_commanded()}
+                await operator_ws_manager.broadcast(msg)
+                await legacy_ws_manager.broadcast(msg)
+
             elif msg_type in ("MODE_ACK", "MISSION_ACK"):
                 # The Pi's answer to a mode request or mission command: show it.
                 await operator_ws_manager.broadcast(data)
@@ -679,6 +701,7 @@ async def rover_websocket_endpoint(websocket: WebSocket):
         safety_engine.set_arm_controller_link(LinkStateEnum.DISCONNECTED)
         logger.warning(f"[PI DISCONNECT] Raspberry Pi 5 DISCONNECTED from {client_info}")
         try:
+            await _steer_unknown()
             from app.api.v1_routes import get_active_state_manager
             state_mgr = get_active_state_manager()
             disco_snapshot = state_mgr.get_snapshot()
@@ -689,6 +712,10 @@ async def rover_websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Rover WS error ({client_info}): {e}")
         rover_ws_manager.disconnect(websocket)
+        try:
+            await _steer_unknown()
+        except Exception:
+            pass
         safety_engine.set_drive_controller_link(LinkStateEnum.DISCONNECTED)
         safety_engine.set_arm_controller_link(LinkStateEnum.DISCONNECTED)
         try:

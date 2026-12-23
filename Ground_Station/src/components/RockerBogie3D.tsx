@@ -1,11 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { LinkStatus, WheelKey } from '../services/rovertelemetry'
+import {
+  STEER_CORNERS,
+  formatSteerDeg,
+  isSteering,
+  steerHeadingRad,
+  type SteerAngles,
+} from '../services/steerCommanded'
 
 interface RockerBogie3DProps {
   locomotionStatus: LinkStatus
   leftPower: number // -1 to 1
   rightPower: number // -1 to 1
-  steerAngleDeg: number
+  // Commanded servo angles FL, FR, RL, RR (90 = straight); null = unknown
+  steerCommandedDeg: SteerAngles | null
   wheelStates: Partial<Record<WheelKey, string>>
   activeDirection?: string
 }
@@ -71,7 +79,7 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
   locomotionStatus,
   leftPower,
   rightPower,
-  steerAngleDeg,
+  steerCommandedDeg,
   wheelStates,
   activeDirection,
 }) => {
@@ -81,7 +89,7 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
   const telemetryRef = useRef({
     leftPower,
     rightPower,
-    steerAngleDeg,
+    steerCommandedDeg,
     isConnected,
     wheelStates,
     activeDirection,
@@ -91,12 +99,12 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
     telemetryRef.current = {
       leftPower,
       rightPower,
-      steerAngleDeg,
+      steerCommandedDeg,
       isConnected,
       wheelStates,
       activeDirection,
     }
-  }, [leftPower, rightPower, steerAngleDeg, isConnected, wheelStates, activeDirection])
+  }, [leftPower, rightPower, steerCommandedDeg, isConnected, wheelStates, activeDirection])
 
   const cameraRef = useRef({
     yaw: -0.62,
@@ -119,7 +127,8 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
     let wheelAngleL = 0
     let wheelAngleR = 0
     let groundOffsetZ = 0
-    let smoothSteer = 0
+    // Per corner FL, FR, RL, RR: drawing angle, + = toward +x (right)
+    const smoothSteer = [0, 0, 0, 0]
     let phaseTime = 0
 
     const renderFrame = (now: number) => {
@@ -148,7 +157,11 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
       wheelAngleL += t.leftPower * dt * 6.5
       wheelAngleR += t.rightPower * dt * 6.5
       groundOffsetZ = (groundOffsetZ + avgPwr * dt * 1.45) % 0.5
-      smoothSteer += ((t.steerAngleDeg * Math.PI) / 180 - smoothSteer) * Math.min(1, dt * 12)
+      for (let i = 0; i < 4; i++) {
+        // Commanded heading is + = left; this view turns a wheel right for +.
+        const target = -steerHeadingRad(t.steerCommandedDeg, i)
+        smoothSteer[i] += (target - smoothSteer[i]) * Math.min(1, dt * 12)
+      }
 
       const { yaw, pitch } = cameraRef.current
       ctx.clearRect(0, 0, W, H)
@@ -323,27 +336,6 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
         },
       })
 
-      const steerL = proj({ x: -0.80, y: 0.38 + suspBounceL, z: 0.86 })
-      const steerR = proj({ x: 0.80, y: 0.38 - suspBounceL, z: 0.86 })
-      const steerPod = proj({ x: Math.sin(smoothSteer) * 0.08, y: 0.42 + chassisHeave, z: 0.88 })
-      drawables.push({
-        depth: (steerL.depth + steerR.depth) / 2,
-        draw: () => {
-          ctx.strokeStyle = Math.abs(t.steerAngleDeg) > 0 ? '#ffffff' : '#71717a'
-          ctx.lineWidth = Math.max(1.8, dpr * 2.0)
-          ctx.beginPath()
-          ctx.moveTo(steerL.x, steerL.y)
-          ctx.lineTo(steerPod.x, steerPod.y)
-          ctx.lineTo(steerR.x, steerR.y)
-          ctx.stroke()
-
-          ctx.fillStyle = '#ffffff'
-          ctx.beginPath()
-          ctx.arc(steerPod.x, steerPod.y, Math.max(3, dpr * 3.5), 0, Math.PI * 2)
-          ctx.fill()
-        },
-      })
-
       const addStrut = (a: Vec3, b: Vec3, color: string, width = 3) => {
         const pa = proj(a)
         const pb = proj(b)
@@ -468,13 +460,14 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
         })
       }
 
-      addWheel3D('fl', { x: -0.82, y: 0.24 + suspBounceL, z: 0.86 }, wheelAngleL, smoothSteer, t.leftPower)
+      // Four steering servos (FL, FR, RL, RR); the middle wheels do not steer.
+      addWheel3D('fl', { x: -0.82, y: 0.24 + suspBounceL, z: 0.86 }, wheelAngleL, smoothSteer[0], t.leftPower)
       addWheel3D('ml', { x: -0.82, y: 0.24 - suspBounceL * 0.7, z: -0.02 }, wheelAngleL, 0, t.leftPower)
-      addWheel3D('rl', { x: -0.82, y: 0.24 + suspBounceL * 0.6, z: -0.86 }, wheelAngleL, 0, t.leftPower)
+      addWheel3D('rl', { x: -0.82, y: 0.24 + suspBounceL * 0.6, z: -0.86 }, wheelAngleL, smoothSteer[2], t.leftPower)
 
-      addWheel3D('fr', { x: 0.82, y: 0.24 + suspBounceR, z: 0.86 }, wheelAngleR, smoothSteer, t.rightPower)
+      addWheel3D('fr', { x: 0.82, y: 0.24 + suspBounceR, z: 0.86 }, wheelAngleR, smoothSteer[1], t.rightPower)
       addWheel3D('mr', { x: 0.82, y: 0.24 - suspBounceR * 0.7, z: -0.02 }, wheelAngleR, 0, t.rightPower)
-      addWheel3D('rr', { x: 0.82, y: 0.24 + suspBounceR * 0.6, z: -0.86 }, wheelAngleR, 0, t.rightPower)
+      addWheel3D('rr', { x: 0.82, y: 0.24 + suspBounceR * 0.6, z: -0.86 }, wheelAngleR, smoothSteer[3], t.rightPower)
 
       drawables.sort((a, b) => a.depth - b.depth)
       for (const item of drawables) {
@@ -544,7 +537,12 @@ export const RockerBogie3D: React.FC<RockerBogie3DProps> = ({
         <span className="gs-kv-label">{activeDirection || (isConnected ? 'READY' : 'OFFLINE')}</span>
         <span className="gs-kv-val">
           L {Math.round(leftPower * 100)}% &bull; R {Math.round(rightPower * 100)}% &bull;{' '}
-          {steerAngleDeg > 0 ? `+${steerAngleDeg}°` : `${steerAngleDeg}°`}
+          <span
+            style={{ color: isSteering(steerCommandedDeg) ? '#ffffff' : undefined }}
+            title="Commanded servo angles (no position feedback), 90° = straight"
+          >
+            CMD {STEER_CORNERS.map((c, i) => `${c} ${formatSteerDeg(steerCommandedDeg, i)}`).join(' ')}
+          </span>
         </span>
       </div>
     </div>

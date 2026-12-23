@@ -72,6 +72,8 @@ class FakeLink:
     autonomy_active = property(lambda self: self.telemetry["autonomy_active"])
     mission_state = property(lambda self: self.telemetry["mission"]["state"])
 
+    steer_commanded = None
+
     def mode_context(self):
         return {}
 
@@ -178,3 +180,64 @@ def test_telemetry_with_ros_link_heartbeats_is_valid(gw):
         res = state.update_detailed(TelemetryMessage(**env))
         assert res["rejected"] == 0, res["rejection_reasons"]
     assert state.get_snapshot()["gateway_status"]["telemetry_age_seconds"] is not None
+
+
+def test_gateway_passes_on_the_commanded_steering_angles(gw):
+    """gateway_link's steer message (FL FR RL RR, 90 = straight) is kept, flagged
+    for the live STEER_COMMANDED message and put in the telemetry envelope;
+    anything malformed, or a dead link, is unknown (None), never old values."""
+    g, _ = gw
+    link = g.RosLink()
+    link.on_message({"type": "telemetry", "autonomy_active": False,
+                     "steer_commanded_deg": [90.0, 90.0, 90.0, 90.0]})
+    assert link.steer_commanded == [90.0, 90.0, 90.0, 90.0]
+    link.steer_changed.clear()
+    link.on_message({"type": "steer", "commanded_deg": [155.0, 123.0, 31.0, 63.0]})
+    assert link.steer_changed.is_set()
+    msg = link.steer_message()
+    assert msg["message_type"] == "STEER_COMMANDED"
+    assert msg["commanded_deg"] == [155.0, 123.0, 31.0, 63.0]
+    for bad in (None, [], [1, 2, 3], [90, 90, "x", 90], [True, 90, 90, 90]):
+        link.on_message({"type": "steer", "commanded_deg": bad})
+        assert link.steer_commanded is None
+    link.on_message({"type": "steer", "commanded_deg": [57, 25, 117, 149]})
+    link.telemetry_time -= 10                       # link silent: unknown
+    assert link.steer_commanded is None and link.steer_message()["commanded_deg"] is None
+    g.ROS_LINK = link
+    assert g.build_pi5_telemetry_envelope(1)["steer_commanded"] is None
+
+
+@pytest.mark.anyio
+async def test_backend_broadcasts_commanded_steering_and_clears_it_on_pi_loss():
+    from fastapi import WebSocketDisconnect
+    from app.api.v1_routes import get_active_state_manager
+
+    op = AsyncMock()
+    wsmod.operator_ws_manager.active_operators.append(op)
+    try:
+        pi = AsyncMock()
+        pi.headers = {"x-rover-token": settings.network.rover_auth_token}
+        pi.receive_json.side_effect = [
+            {"message_type": "STEER_COMMANDED", "commanded_deg": [47.0, 0.0, 126.0, 180.0]},
+            WebSocketDisconnect(),
+        ]
+        await wsmod.rover_websocket_endpoint(pi)
+        sent = [c.args[0] for c in op.send_json.await_args_list
+                if c.args[0].get("message_type") == "steer_commanded"]
+        assert sent[0]["commanded_deg"] == [47.0, 0.0, 126.0, 180.0]
+        assert sent[-1]["commanded_deg"] is None          # Pi gone: "--" on screen
+        snap = get_active_state_manager().get_snapshot()
+        assert snap["steer_commanded"]["commanded_deg"] is None
+    finally:
+        wsmod.operator_ws_manager.active_operators.remove(op)
+
+
+def test_snapshot_carries_commanded_steering_from_telemetry():
+    sm = StateManager()
+    assert sm.get_snapshot()["steer_commanded"] == {"commanded_deg": None, "age_seconds": None}
+    assert sm.set_steer_commanded([155, 123, 31, 63]) is True
+    assert sm.set_steer_commanded([155, 123, 31, 63]) is False
+    snap = sm.get_snapshot()["steer_commanded"]
+    assert snap["commanded_deg"] == [155.0, 123.0, 31.0, 63.0] and snap["age_seconds"] >= 0
+    sm.set_steer_commanded("nonsense")
+    assert sm.get_snapshot()["steer_commanded"]["commanded_deg"] is None

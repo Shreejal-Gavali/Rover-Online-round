@@ -25,6 +25,7 @@ function App() {
     operationMode,
     mission,
     confirmedMode,
+    steerCommandedDeg,
     sendMissionCommand,
     latencyMs,
     wheelRpms,
@@ -206,6 +207,7 @@ function App() {
             speedLimit={driveSpeed}
             onChangeSpeedLimit={setDriveSpeed}
             steeringAngleLimit={STEERING_LIMIT_DEG}
+            steerCommandedDeg={steerCommandedDeg}
             wheelRpms={wheelRpms}
             wheelEncoders={wheelEncoders}
             wheelStates={wheelStates}

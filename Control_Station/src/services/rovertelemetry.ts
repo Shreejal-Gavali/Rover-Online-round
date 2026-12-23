@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { STEERING_LIMIT_DEG } from "../hooks/useKeyboardDrive";
+import { STEER_STALE_MS, steerFromMessage, type SteerAngles } from "./steerCommanded";
 import type { DeviceConnectionStatus, SystemStatus, Pi5SystemMetrics } from "../types/status";
 import type { LogEvent, EventSeverity, EventSource } from "../types/events";
 import {
@@ -151,6 +152,8 @@ export interface ConnectionAndLogServiceState {
   // Rover autonomy (one-way from the Pi's mission node)
   mission: MissionStatus | null;
   confirmedMode: "CONTROLLED" | "AUTONOMY" | null; // what the rover reports; null = unknown
+  // Commanded steering servo angles FL, FR, RL, RR (90 = straight); null = unknown
+  steerCommandedDeg: SteerAngles | null;
 
   // Actions
   sendMissionCommand: (command: MissionCommand, round?: { round_s: number; round: string }) => Promise<boolean>;
@@ -223,6 +226,7 @@ export function useConnectionAndLogService(
   const [operationMode, setOperationModeState] = useState<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
   const [mission, setMission] = useState<MissionStatus | null>(null);
   const [confirmedMode, setConfirmedMode] = useState<"CONTROLLED" | "AUTONOMY" | null>(null);
+  const [steerCmd, setSteerCmd] = useState<{ deg: SteerAngles | null; atMs: number }>({ deg: null, atMs: 0 });
   const operationModeRef = useRef<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
@@ -421,6 +425,12 @@ export function useConnectionAndLogService(
               return;
             }
 
+            // Commanded steering angles, pushed by the backend when they change.
+            if (raw.message_type === "steer_commanded") {
+              setSteerCmd({ deg: steerFromMessage(raw), atMs: Date.now() });
+              return;
+            }
+
             if (raw.type === "MISSION_RESULT" || raw.type === "MISSION_ACK") {
               const ok = raw.type === "MISSION_RESULT" ? raw.success : raw.ok;
               addEvent(ok ? "INFO" : "WARN", "SAFETY",
@@ -449,6 +459,11 @@ export function useConnectionAndLogService(
                 mc.confirmed_mode === "autonomous" ? "AUTONOMY"
                   : mc.confirmed_mode === "full_controlled" ? "CONTROLLED" : null
               );
+            }
+
+            // Commanded steering angles also ride in every snapshot (~1 s).
+            if (raw.message_type === "telemetry_snapshot" && "steer_commanded" in raw) {
+              setSteerCmd({ deg: steerFromMessage(raw.steer_commanded), atMs: Date.now() });
             }
 
             // Mission telemetry from the rover (state, cycle, time left, faults)
@@ -665,6 +680,7 @@ export function useConnectionAndLogService(
         socket.onclose = (event: CloseEvent) => {
           activeSocketRef.current = null;
           if (stopped) return;
+          setSteerCmd({ deg: null, atMs: 0 });
           isConnectingRef.current = false;
           if (connectTimeoutTimer) clearTimeout(connectTimeoutTimer);
           if (pingTimer) {
@@ -1071,6 +1087,16 @@ export function useConnectionAndLogService(
     [resolvedConfig, addEvent]
   );
 
+  // No steering update for STEER_STALE_MS: unknown ("--"), never the old angles.
+  useEffect(() => {
+    const id = setInterval(() => {
+      setSteerCmd((prev) =>
+        prev.deg && Date.now() - prev.atMs > STEER_STALE_MS ? { deg: null, atMs: prev.atMs } : prev
+      );
+    }, 500);
+    return () => clearInterval(id);
+  }, []);
+
   return {
     pi5GatewayStatus,
     esp32ArmStatus,
@@ -1083,6 +1109,7 @@ export function useConnectionAndLogService(
     operationMode,
     mission,
     confirmedMode,
+    steerCommandedDeg: steerCmd.deg,
     sendMissionCommand,
     latencyMs,
     wheelRpms,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createThrottledRefresh } from './historyRefresh'
+import { STEER_STALE_MS, steerFromMessage, type SteerAngles } from './steerCommanded'
 
 export type LinkStatus = 'CONNECTING' | 'CONNECTED' | 'STALE' | 'RECONNECTING' | 'DISCONNECTED'
 export type ArmingState = 'DISARMED' | 'ARMED' | 'FAULT_LATCHED'
@@ -141,6 +142,8 @@ export interface GroundStationState {
   locomotionHeartbeatSeq: number | null
   armHeartbeatSeq: number | null
   commandedDrive: CommandedDriveState
+  // Commanded steering servo angles FL, FR, RL, RR (90 = straight); null = unknown
+  steerCommandedDeg: SteerAngles | null
   commandedArm: Record<'a1' | 'a2' | 'a3', CommandedArmActuatorState>
   commandHistory: CommandHistoryItem[]
   events: MonitorEvent[]
@@ -373,6 +376,7 @@ export function useGroundStationTelemetry(): GroundStationState {
   const [activeFault, setActiveFault] = useState<string | null>(null)
 
   const [modeContext, setModeContext] = useState<ModeContext | null>(null)
+  const [steerCmd, setSteerCmd] = useState<{ deg: SteerAngles | null; atMs: number }>({ deg: null, atMs: 0 })
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [dataSource, setDataSource] = useState<string>('hardware')
   const [pi5Metrics, setPi5Metrics] = useState<Pi5SystemMetrics | null>(null)
@@ -546,6 +550,12 @@ export function useGroundStationTelemetry(): GroundStationState {
               return
             }
 
+            // Commanded steering angles, pushed by the Backend when they change.
+            if (raw.message_type === 'steer_commanded') {
+              setSteerCmd({ deg: steerFromMessage(raw), atMs: Date.now() })
+              return
+            }
+
             // The Backend sends {message_type: 'command_lifecycle', data: {...}} for
             // every drive and arm command: refresh the history (throttled).
             if (raw.message_type === 'command_lifecycle') {
@@ -572,6 +582,10 @@ export function useGroundStationTelemetry(): GroundStationState {
 
             const snap = raw as unknown as TelemetrySnapshot
             setBackendWsStatus('CONNECTED')
+            // Commanded steering angles also ride in every snapshot (~1 s).
+            if ('steer_commanded' in raw) {
+              setSteerCmd({ deg: steerFromMessage(raw.steer_commanded), atMs: Date.now() })
+            }
             setLastMessageTime(snap.last_message_time ?? new Date().toISOString())
             if (snap.data_source) setDataSource(snap.data_source)
             if (snap.mode_context) setModeContext(snap.mode_context)
@@ -719,6 +733,7 @@ export function useGroundStationTelemetry(): GroundStationState {
 
         socket.onclose = () => {
           if (stopped) return
+          setSteerCmd({ deg: null, atMs: 0 })
           if (rttTimer) {
             clearInterval(rttTimer)
             rttTimer = null
@@ -758,6 +773,16 @@ export function useGroundStationTelemetry(): GroundStationState {
       }
     }
   }, [wsUrl, operatorToken, pushEvent, historyRefresher])
+
+  // No steering update for STEER_STALE_MS: unknown ('--'), never the old angles.
+  useEffect(() => {
+    const id = setInterval(() => {
+      setSteerCmd((prev) =>
+        prev.deg && Date.now() - prev.atMs > STEER_STALE_MS ? { deg: null, atMs: prev.atMs } : prev,
+      )
+    }, 500)
+    return () => clearInterval(id)
+  }, [])
 
   // Derive latest live commanded Drive & Arm states from recent command history + 800ms watchdog
   const isArmed = armingState === 'ARMED'
@@ -859,6 +884,7 @@ export function useGroundStationTelemetry(): GroundStationState {
     locomotionHeartbeatSeq,
     armHeartbeatSeq,
     commandedDrive,
+    steerCommandedDeg: steerCmd.deg,
     commandedArm,
     commandHistory,
     events,

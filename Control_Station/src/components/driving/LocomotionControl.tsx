@@ -4,6 +4,7 @@ import type { RoverWheelMetrics } from "./RoverTopDown";
 import { WasdIndicator } from "./WasdIndicator";
 import type { RoverWheelEncoders, RoverWheelStates } from "../../services/rovertelemetry";
 import type { DeviceConnectionStatus } from "../../types/status";
+import type { SteerAngles } from "../../services/steerCommanded";
 import {
   computeSidePowers,
   STEERING_LIMIT_DEG,
@@ -19,6 +20,7 @@ interface LocomotionControlProps {
   speedLimit?: number;
   onChangeSpeedLimit?: (val: number) => void;
   steeringAngleLimit?: number;
+  steerCommandedDeg?: SteerAngles | null;
   wheelRpms?: RoverWheelMetrics;
   wheelEncoders?: RoverWheelEncoders;
   wheelStates?: RoverWheelStates;
@@ -44,6 +46,7 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
   speedLimit = 0.8,
   onChangeSpeedLimit,
   steeringAngleLimit = STEERING_LIMIT_DEG,
+  steerCommandedDeg = null,
   wheelRpms,
   wheelEncoders,
   wheelStates,
@@ -167,8 +170,7 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
             esp32LocomotionStatus={esp32LocomotionStatus}
             leftPower={sidePowers.left}
             rightPower={sidePowers.right}
-            steerAngleDeg={effectiveSteerDeg}
-            steerLimitDeg={steeringAngleLimit}
+            steerCommandedDeg={steerCommandedDeg}
           />
           <WasdIndicator
             activeKeys={activeKeys}
