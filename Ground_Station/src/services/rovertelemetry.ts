@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createThrottledRefresh } from './historyRefresh'
 
 export type LinkStatus = 'CONNECTING' | 'CONNECTED' | 'STALE' | 'RECONNECTING' | 'DISCONNECTED'
 export type ArmingState = 'DISARMED' | 'ARMED' | 'FAULT_LATCHED'
@@ -151,6 +152,12 @@ export interface GroundStationState {
 const DEADMAN_TIMEOUT_MS = 800
 const RECONNECT_DELAY_MS = 2500
 const STATUS_POLL_MS = 2000
+// Each drive/arm command's lifecycle message triggers a history refresh, at most
+// this often: a held key (repeated every 150 ms) stays fresher than the 800 ms
+// deadman, and a release shows IDLE within ~0.3 s, at <= 4 requests/s.
+const HISTORY_REFRESH_MIN_MS = 250
+// The Backend stores a drive row just after it sends the lifecycle message.
+const HISTORY_REFRESH_SETTLE_MS = 100
 const MAX_EVENTS = 150
 
 function resolveUrls() {
@@ -436,6 +443,12 @@ export function useGroundStationTelemetry(): GroundStationState {
     }
   }, [httpBaseUrl, operatorToken])
 
+  const historyRefresher = useMemo(
+    () => createThrottledRefresh(fetchCommandHistory, HISTORY_REFRESH_MIN_MS, HISTORY_REFRESH_SETTLE_MS),
+    [fetchCommandHistory],
+  )
+  useEffect(() => () => historyRefresher.cancel(), [historyRefresher])
+
   const fetchSystemStatus = useCallback(async () => {
     try {
       const res = await fetch(`${httpBaseUrl}/api/v1/system/status`)
@@ -533,6 +546,13 @@ export function useGroundStationTelemetry(): GroundStationState {
               return
             }
 
+            // The Backend sends {message_type: 'command_lifecycle', data: {...}} for
+            // every drive and arm command: refresh the history (throttled).
+            if (raw.message_type === 'command_lifecycle') {
+              historyRefresher.request()
+              return
+            }
+
             // Live command lifecycle notifications
             if (raw.cmd_id && raw.current_state && raw.target_subsystem) {
               const state = String(raw.current_state)
@@ -544,7 +564,7 @@ export function useGroundStationTelemetry(): GroundStationState {
                   `${target} command ${state}: ${String(raw.error_details ?? raw.cmd_id)}`,
                 )
               }
-              fetchCommandHistory()
+              historyRefresher.request()
               return
             }
 
@@ -737,7 +757,7 @@ export function useGroundStationTelemetry(): GroundStationState {
         socket.close()
       }
     }
-  }, [wsUrl, operatorToken, pushEvent, fetchCommandHistory])
+  }, [wsUrl, operatorToken, pushEvent, historyRefresher])
 
   // Derive latest live commanded Drive & Arm states from recent command history + 800ms watchdog
   const isArmed = armingState === 'ARMED'
