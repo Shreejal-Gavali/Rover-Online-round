@@ -91,18 +91,38 @@ async def set_operation_mode(
     safety_engine.record_operator_activity()
     state_mgr = get_active_state_manager()
     ctx = state_mgr.set_operator_mode(req.mode)
+    delivered = await rover_ws_manager.broadcast({"type": "MODE_CHANGE", "mode": req.mode.value})
     snapshot = state_mgr.get_snapshot()
 
     await operator_ws_manager.broadcast(snapshot)
     await legacy_ws_manager.broadcast(snapshot)
-    await rover_ws_manager.broadcast({"type": "MODE_CHANGE", "mode": req.mode.value, "autonomy_active": ctx.autonomy_active})
 
     return {
-        "status": "SUCCESS",
+        "status": "SUCCESS" if delivered or settings.mode == "SIMULATION" else "NOT_DELIVERED",
+        "delivered_to_pi": delivered,
         "mode": req.mode.value,
         "autonomy_active": ctx.autonomy_active,
         "mode_context": ctx.model_dump(mode="json"),
     }
+
+
+class MissionCommandRequest(BaseModel):
+    command: str
+    round_s: float | None = None
+    round: str | None = None
+
+
+@router.post("/mission/command")
+async def mission_command(
+    req: MissionCommandRequest,
+    user: str = Depends(get_authenticated_operator),
+):
+    """Start, INHIBIT, DISARM, DECLARE_FAILURE, TAKEOVER_MANUAL -> the rover's mission."""
+    from app.api.websocket import send_mission_command
+    success, message = await send_mission_command(req.model_dump())
+    if not success:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+    return {"status": "SUCCESS", "command": req.command.upper(), "message": message}
 
 
 @router.post("/safety/clear-fault")

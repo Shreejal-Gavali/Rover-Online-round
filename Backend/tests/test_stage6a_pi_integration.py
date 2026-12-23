@@ -473,7 +473,12 @@ async def test_gateway_hybrid_steering_and_servo_reset():
     project_root = str(Path(__file__).resolve().parent.parent.parent)
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
+    import RaspberryPi.gateway_client as gateway_client
     from RaspberryPi.gateway_client import handle_backend_message
+    # The legacy ESP32 UDP path: only with ROVER_LINK=false (the default sends
+    # through the rover's ROS link) and an ESP32 address from the environment.
+    saved_link = gateway_client.ROS_LINK
+    gateway_client.ROS_LINK = None
 
     params = HighLevelDriveParams(
         intent=DriveIntentEnum.FORWARD,
@@ -508,6 +513,7 @@ async def test_gateway_hybrid_steering_and_servo_reset():
         },
         ws,
         transport,
+        esp32_ip="10.42.0.122",
     )
     assert sent_packets[-1] == "DRIVE:144:204:-60"
 
@@ -528,6 +534,7 @@ async def test_gateway_hybrid_steering_and_servo_reset():
         },
         ws,
         transport,
+        esp32_ip="10.42.0.122",
     )
     assert sent_packets[-1] == "DRIVE:204:204:0"
 
@@ -548,6 +555,7 @@ async def test_gateway_hybrid_steering_and_servo_reset():
         },
         ws,
         transport,
+        esp32_ip="10.42.0.122",
     )
     assert sent_packets[-1] == "DRIVE:204:0:180"
 
@@ -568,7 +576,9 @@ async def test_gateway_hybrid_steering_and_servo_reset():
         },
         ws,
         transport,
+        esp32_ip="10.42.0.122",
     )
     assert sent_packets[-1] == "STOP"
+    gateway_client.ROS_LINK = saved_link
 
 

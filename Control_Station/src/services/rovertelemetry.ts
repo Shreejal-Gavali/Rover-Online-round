@@ -147,7 +147,12 @@ export interface ConnectionAndLogServiceState {
     gripper?: number;
   };
 
+  // Rover autonomy (one-way from the Pi's mission node)
+  mission: MissionStatus | null;
+  confirmedMode: "CONTROLLED" | "AUTONOMY" | null; // what the rover reports; null = unknown
+
   // Actions
+  sendMissionCommand: (command: MissionCommand, round?: { round_s: number; round: string }) => Promise<boolean>;
   armRover: () => Promise<boolean>;
   disarmRover: () => Promise<boolean>;
   clearFault: () => Promise<boolean>;
@@ -176,6 +181,19 @@ export interface ConnectionAndLogServiceState {
   lastMessageReceived?: string | null;
 }
 
+export type MissionCommand = "START" | "INHIBIT" | "DECLARE_FAILURE";
+
+export interface MissionStatus {
+  state: string;               // MANUAL, ARMED, LOCALIZE, ..., DONE, FAULT
+  reason: string;              // fault / done reason
+  cycle: number;
+  time_left_s: number | null;
+  inhibited: boolean;
+  reply?: string | null;       // the mission's answer to the last command
+  nav_link_fault?: boolean | null;
+  sensor_age_s?: Record<string, number | null>;
+}
+
 export function useConnectionAndLogService(
   customConfig?: Partial<NetworkConfig>
 ): ConnectionAndLogServiceState {
@@ -202,6 +220,8 @@ export function useConnectionAndLogService(
   const [armingState, setArmingState] = useState<"DISARMED" | "ARMED" | "FAULT_LATCHED">("DISARMED");
   const [activeFault, setActiveFault] = useState<string | null>(null);
   const [operationMode, setOperationModeState] = useState<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
+  const [mission, setMission] = useState<MissionStatus | null>(null);
+  const [confirmedMode, setConfirmedMode] = useState<"CONTROLLED" | "AUTONOMY" | null>(null);
   const operationModeRef = useRef<"CONTROLLED" | "AUTONOMY">("CONTROLLED");
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
@@ -387,7 +407,23 @@ export function useConnectionAndLogService(
               if (raw.success) {
                 const isAuto = Boolean(raw.autonomy_active) || raw.mode === "autonomous";
                 setOperationModeState(isAuto ? "AUTONOMY" : "CONTROLLED");
+              } else {
+                addEvent("WARN", "SAFETY", `Mode change not sent: ${raw.message || raw.error || "unknown"}`);
               }
+              return;
+            }
+
+            if (raw.type === "MODE_ACK") {
+              if (!raw.accepted) {
+                addEvent("WARN", "SAFETY", `Rover refused ${raw.requested}: ${raw.reason}`);
+              }
+              return;
+            }
+
+            if (raw.type === "MISSION_RESULT" || raw.type === "MISSION_ACK") {
+              const ok = raw.type === "MISSION_RESULT" ? raw.success : raw.ok;
+              addEvent(ok ? "INFO" : "WARN", "SAFETY",
+                `Mission ${raw.command}: ${ok ? "sent" : "NOT sent"}${raw.message || raw.reason ? ` (${raw.message || raw.reason})` : ""}`);
               return;
             }
 
@@ -408,6 +444,36 @@ export function useConnectionAndLogService(
                 mc.selected_mode === "autonomous" ||
                 mc.confirmed_mode === "autonomous";
               setOperationModeState(isAuto ? "AUTONOMY" : "CONTROLLED");
+              setConfirmedMode(
+                mc.confirmed_mode === "autonomous" ? "AUTONOMY"
+                  : mc.confirmed_mode === "full_controlled" ? "CONTROLLED" : null
+              );
+            }
+
+            // Mission telemetry from the rover (state, cycle, time left, faults)
+            if (raw.message_type === "telemetry_snapshot") {
+              const au = raw.autonomy;
+              if (au && typeof au === "object" && au.mission && typeof au.mission === "object") {
+                const nextState = String(au.mission.state ?? "");
+                setMission((prev) => {
+                  if (prev && prev.state !== nextState) {
+                    addEvent(nextState === "FAULT" ? "ERROR" : "INFO", "SAFETY",
+                      `Mission ${prev.state} -> ${nextState}${au.mission.reason ? `: ${au.mission.reason}` : ""}`);
+                  }
+                  return {
+                    state: nextState,
+                    reason: String(au.mission.reason ?? ""),
+                    cycle: Number(au.mission.cycle ?? 0),
+                    time_left_s: typeof au.mission.time_left_s === "number" ? au.mission.time_left_s : null,
+                    inhibited: Boolean(au.mission.inhibited),
+                    reply: au.mission.reply ?? null,
+                    nav_link_fault: au.nav_link_fault ?? null,
+                    sensor_age_s: au.sensor_age_s ?? undefined,
+                  };
+                });
+              } else {
+                setMission(null);
+              }
             }
 
             // Handle Raspberry Pi 5 Gateway Link Status
@@ -825,6 +891,40 @@ export function useConnectionAndLogService(
     [resolvedConfig, addEvent]
   );
 
+  // Mission commands: Start (needs autonomy mode, mission ARMED) and INHIBIT,
+  // which must always get through (WebSocket first, then REST).
+  const sendMissionCommand = useCallback(
+    async (command: MissionCommand, round?: { round_s: number; round: string }): Promise<boolean> => {
+      const body = { command, ...(round ?? {}) };
+      const ws = activeSocketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "MISSION_COMMAND", ...body }));
+          addEvent("INFO", "SAFETY", `Mission ${command} requested.`);
+          return true;
+        } catch {
+          // Fall through to HTTP POST
+        }
+      }
+      try {
+        const res = await fetch(`${resolvedConfig.httpBaseUrl}/api/v1/mission/command`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${resolvedConfig.operatorToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        addEvent(res.ok ? "INFO" : "WARN", "SAFETY", `Mission ${command} ${res.ok ? "sent" : "rejected"}.`);
+        return res.ok;
+      } catch (e) {
+        addEvent("ERROR", "SAFETY", `Failed to send mission ${command}: ${e}`);
+        return false;
+      }
+    },
+    [resolvedConfig, addEvent]
+  );
+
   // Command submission actions
   const sendDriveCommand = useCallback(
     async (
@@ -983,6 +1083,9 @@ export function useConnectionAndLogService(
     armingState,
     activeFault,
     operationMode,
+    mission,
+    confirmedMode,
+    sendMissionCommand,
     latencyMs,
     wheelRpms,
     wheelEncoders,

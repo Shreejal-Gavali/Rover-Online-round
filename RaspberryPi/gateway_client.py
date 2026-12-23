@@ -15,6 +15,32 @@ Role:
 - Broadcasts non-actuating TelemetryMessage v1.0 every 1.0 second.
 - Handles keepalive PING/PONG and server disconnects with automatic exponential backoff.
 - Forwards authenticated drive (UDP 4210) and arm (UDP 4211) commands to ESP32 controllers.
+
+Rover autonomy (rover_ws, plan section 12), 2026-12-22:
+- ROVER_LINK=true (default): drive, arm, pan and mission commands go ONLY to the
+  ROS gateway_link node over localhost UDP (ROVER_LINK_HOST/ROVER_LINK_PORT).
+  It enforces the hands-free lockout; this file applies the same lock first.
+  The serial UART bridge is then forced off: the nav bridge owns the Mega, and
+  opening its port would reset it. Set ROVER_LINK=false for the old ESP32 paths.
+- In autonomy, every drive/arm/servo/pan command is REJECTED (LOCKED); only
+  mission_command INHIBIT / DECLARE_FAILURE / TAKEOVER_MANUAL pass.
+- No built-in IP addresses: the backend comes from ROVER_BACKEND_HOST or UDP
+  discovery; ESP32 addresses only from the environment.
+- Backup of the earlier version: gateway_client.py.bak-2026-12-22
+
+Autonomy integration, 2026-12-23 (branch autonomy-integration):
+- MODE_CHANGE from the backend: autonomous -> mission ARM_AUTONOMY (it does not
+  move: START is a separate command); full_controlled -> DISARM (ARMED) or
+  TAKEOVER_MANUAL (FAULT/DONE). Refused while a mission runs: INHIBIT first.
+  mode_context.confirmed_mode is what the rover reports, never the request.
+- Controller heartbeats (esp32_locomotion, esp32_arm) are sent from the ROS
+  link: the Mega answers the nav bridge, and its ARM status line is fresh.
+- Drive: the UI inverts W/S on the wire (ROVER_UI_FORWARD_IS_NEGATIVE, default
+  true) and steers with angular_throttle; A/D alone do not move (no pivot on a
+  car-like rover). Arm: held keys are one move, stopped on release or 0.8 s
+  after the last command (gateway_link).
+- Camera: ROVER_CAMERA_LOCK exists while autonomy is active, so camera_server.py
+  lets go of the webcam for the ArUco localizer.
 """
 
 import os
@@ -51,7 +77,7 @@ logger = logging.getLogger("pi5_gateway")
 
 # Default network configuration (overridable via ROVER_BACKEND_HOST or BACKEND_HOST env var)
 _ENV_BACKEND_HOST = os.getenv("ROVER_BACKEND_HOST") or os.getenv("BACKEND_HOST")
-BACKEND_HOST = _ENV_BACKEND_HOST or "10.42.0.10"
+BACKEND_HOST = _ENV_BACKEND_HOST  # None: find it by UDP discovery
 BACKEND_PORT = int(os.getenv("ROVER_BACKEND_PORT") or os.getenv("BACKEND_PORT") or "8000")
 BACKEND_DISCOVERY_PORT = int(os.getenv("BACKEND_DISCOVERY_PORT", "8001"))
 ROVER_TOKEN = os.getenv("ROVER_AUTH_TOKEN") or os.getenv("ROVER_TOKEN") or "dev-rover-gateway-secret-2026"
@@ -59,14 +85,32 @@ TELEMETRY_INTERVAL_SEC = float(os.getenv("TELEMETRY_INTERVAL_SEC", "1.0"))
 
 # ESP32 Locomotion UDP Configuration
 ESP32_UDP_PORT = int(os.getenv("ESP32_UDP_PORT", "4210"))
-ESP32_EXPECTED_IP = os.getenv("ESP32_EXPECTED_IP", "10.42.0.122")
+ESP32_EXPECTED_IP = os.getenv("ESP32_EXPECTED_IP") or None
 
 # ESP32 Arm UDP Configuration (separate port and IP from locomotion)
 ESP32_ARM_UDP_PORT = int(os.getenv("ESP32_ARM_UDP_PORT", "4211"))
-ESP32_ARM_EXPECTED_IP = os.getenv("ESP32_ARM_EXPECTED_IP", "10.42.0.123")
+ESP32_ARM_EXPECTED_IP = os.getenv("ESP32_ARM_EXPECTED_IP") or None
 
 # Wired UART / USB-Serial Configuration (Primary when ESP32s are wired to Pi 5)
-UART_ENABLED = os.getenv("UART_ENABLED", "true").lower() == "true"
+# ROS gateway_link (rover_telemetry): the only actuation path when enabled.
+ROVER_LINK = os.getenv("ROVER_LINK", "true").lower() == "true"
+ROVER_LINK_HOST = os.getenv("ROVER_LINK_HOST", "localhost")
+ROVER_LINK_PORT = int(os.getenv("ROVER_LINK_PORT", "47110"))
+ROVER_LINK_HEARTBEAT_SEC = 0.2
+# The old UI sends negative angular_throttle for a left turn (see the legacy
+# drive code); ROS is positive-left. Check on the bench, flip with this.
+UI_LEFT_IS_NEGATIVE = os.getenv("ROVER_UI_LEFT_IS_NEGATIVE", "true").lower() == "true"
+# rovertelemetry.ts sends linear_throttle negated and FORWARD/REVERSE swapped
+# ("Invert W/S on the wire"). Our Mega is HIGH = forward: undo it here.
+UI_FORWARD_IS_NEGATIVE = os.getenv("ROVER_UI_FORWARD_IS_NEGATIVE", "true").lower() == "true"
+CAMERA_LOCK_FILE = os.getenv("ROVER_CAMERA_LOCK") or os.path.join(
+    os.getenv("XDG_RUNTIME_DIR") or "/tmp", "rover_camera_lock")
+INTENT_THROTTLE = float(os.getenv("ROVER_INTENT_THROTTLE", "0.5"))
+DISCOVERY_BROADCASTS = [h.strip() for h in
+                        os.getenv("ROVER_DISCOVERY_BROADCAST", "255.255.255.255").split(",") if h.strip()]
+
+# Off by default and forced off with ROVER_LINK: the nav bridge owns the Mega.
+UART_ENABLED = os.getenv("UART_ENABLED", "false").lower() == "true" and not ROVER_LINK
 UART_BAUD = int(os.getenv("UART_BAUD", "115200"))
 UART_PORTS_ENV = os.getenv("UART_PORTS", "").strip()
 
@@ -92,7 +136,7 @@ class ESP32HeartbeatTracker:
         self.last_uptime_ms: int = 0
 
         # Arm ESP32 tracking
-        self.arm_last_sender_ip: str = "10.42.0.123"
+        self.arm_last_sender_ip: str | None = ESP32_ARM_EXPECTED_IP
         self.arm_last_heartbeat_time: float = 0.0
         self.arm_last_sequence: int = -1
         self.arm_last_uptime_ms: int = 0
@@ -113,8 +157,7 @@ class ESP32HeartbeatTracker:
             sender_ip.startswith("uart:")
             or sender_ip == self.allowed_ip
             or sender_ip == "127.0.0.1"
-            or (self.allowed_ip.startswith("10.42.0.") and sender_ip.startswith("10.42.0."))
-            or (self.allowed_ip.startswith("192.168.") and sender_ip.startswith("192.168."))
+            # (subnet wildcards removed: they were tied to built-in addresses)
         )
         if not is_valid_sender:
             logger.warning(f"Rejected UDP heartbeat from unauthorized sender IP: {sender_ip}")
@@ -214,6 +257,11 @@ class ESP32UDPProtocol(asyncio.DatagramProtocol):
                 pass
 
 
+def _ROVER_OWNED_PORTS() -> set[str]:
+    """Ports the ROS nodes own: never open them here (it resets the Mega)."""
+    return {os.path.realpath(p) for p in ("/dev/rover_nav", "/dev/lidar") if os.path.exists(p)}
+
+
 class UARTBridgeManager:
     """
     Auto-discovers wired UART / USB-Serial ESP32 controllers (/dev/ttyAMA*, /dev/ttyUSB*, /dev/ttyACM*)
@@ -277,6 +325,8 @@ class UARTBridgeManager:
             if not os.path.exists(p):
                 continue
             rp = os.path.realpath(p)
+            if rp in _ROVER_OWNED_PORTS():
+                continue
             if rp.endswith("ttyAMA10") or rp in seen_real:
                 continue
             seen_real.add(rp)
@@ -564,6 +614,8 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
     }
 
     esp32_active = tracker.is_alive() if tracker else False
+    if ROS_LINK is not None:
+        esp32_active = ROS_LINK.mega_ok
 
     # Individual channel samples for SQLite channel ingestion & history querying
     samples = [
@@ -633,6 +685,8 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
     ]
 
     esp32_arm_active = tracker.is_arm_alive() if tracker else False
+    if ROS_LINK is not None:
+        esp32_arm_active = ROS_LINK.arm_ok
 
     if esp32_active and tracker:
         samples.append({
@@ -669,13 +723,249 @@ def build_pi5_telemetry_envelope(sequence_num: int, tracker: ESP32HeartbeatTrack
             "data_logger": False,
         },
         "system_metrics": system_metrics,
-        "mode_context": {
+        "mode_context": ROS_LINK.mode_context() if ROS_LINK else {
             "selected_mode": "full_controlled",
             "confirmed_mode": "full_controlled",
             "autonomy_active": False,
         },
+        # One-way: mission state, pose, hazard cells, arm status, sensor ages.
+        "autonomy": (ROS_LINK.telemetry if ROS_LINK and ROS_LINK.alive else None),
         "telemetry": samples,
     }
+
+
+# ==============================================================================
+# ROS GATEWAY LINK (rover_telemetry gateway_link, localhost UDP JSON)
+# ==============================================================================
+
+ARM_IDS = {"A1": 1, "A2": 2, "A3": 3, "1": 1, "2": 2, "3": 3,
+           "BASE": 1, "BOOM": 1, "ELBOW": 2, "FOREARM": 2, "BUCKET": 3}
+AUTONOMY_MISSION_COMMANDS = ("INHIBIT", "DECLARE_FAILURE", "TAKEOVER_MANUAL")
+
+
+class _LinkProtocol(asyncio.DatagramProtocol):
+    def __init__(self, link: "RosLink"):
+        self.link = link
+
+    def datagram_received(self, data: bytes, addr):
+        try:
+            msg = json.loads(data.decode("utf-8"))
+        except Exception:
+            return
+        if isinstance(msg, dict):
+            self.link.on_message(msg)
+
+
+class RosLink:
+    """Operator commands to gateway_link; its one-way telemetry back."""
+
+    def __init__(self):
+        self.transport = None
+        self.telemetry: dict | None = None
+        self.telemetry_time = 0.0
+        self.last_ack: dict | None = None
+        self.selected_mode: str | None = None   # last MODE_CHANGE request
+        self.hb_seq = 0
+
+    async def start(self, loop):
+        self.transport, _ = await loop.create_datagram_endpoint(
+            lambda: _LinkProtocol(self), remote_addr=(ROVER_LINK_HOST, ROVER_LINK_PORT))
+        logger.info(f"ROS gateway link -> {ROVER_LINK_HOST}:{ROVER_LINK_PORT}")
+
+    def on_message(self, msg: dict):
+        if msg.get("type") == "telemetry":
+            self.telemetry, self.telemetry_time = msg, time.monotonic()
+            self._update_camera_lock()
+        elif msg.get("type") == "ack":
+            self.last_ack = msg
+            if not msg.get("ok"):
+                logger.warning(f"[ROS LINK] {msg.get('for')} dropped: {msg.get('reason')}")
+
+    @property
+    def alive(self) -> bool:
+        return self.telemetry is not None and time.monotonic() - self.telemetry_time < 3.0
+
+    @property
+    def autonomy_active(self) -> bool | None:
+        """None = unknown (link down or mission not heard): treated as locked."""
+        if not self.alive:
+            return None
+        return self.telemetry.get("autonomy_active")
+
+    @property
+    def mission_state(self) -> str | None:
+        if not self.alive:
+            return None
+        return (self.telemetry.get("mission") or {}).get("state")
+
+    @property
+    def mega_ok(self) -> bool:
+        """The nav bridge hears the Mega (it owns the port; we never open it)."""
+        return self.alive and self.telemetry.get("nav_link_fault") is False
+
+    @property
+    def arm_ok(self) -> bool:
+        """Same Mega, and its ARM status line reaches ROS."""
+        return self.mega_ok and bool(self.telemetry.get("arm_status"))
+
+    def mode_context(self) -> dict:
+        active = self.autonomy_active
+        confirmed = None if active is None else ("autonomous" if active else "full_controlled")
+        return {"selected_mode": self.selected_mode or confirmed,
+                "confirmed_mode": confirmed,
+                # None = unknown (ROS link down): the UI must treat it as locked.
+                "autonomy_active": active}
+
+    def heartbeats(self) -> list[dict]:
+        """CONTROLLER_HEARTBEAT packets the backend and UI expect from the ESP32s."""
+        out = []
+        now = datetime.now(timezone.utc).isoformat()
+        for name, ok in (("esp32_locomotion", self.mega_ok), ("esp32_arm", self.arm_ok)):
+            if ok:
+                self.hb_seq += 1
+                out.append({"type": "CONTROLLER_HEARTBEAT", "controller": name,
+                            "status": "CONNECTED", "source_ip": "ros:nav_bridge",
+                            "uptime_ms": 0, "sequence": self.hb_seq, "timestamp": now})
+        return out
+
+    def _update_camera_lock(self):
+        active = self.telemetry.get("autonomy_active")
+        try:
+            if active is True and not os.path.exists(CAMERA_LOCK_FILE):
+                open(CAMERA_LOCK_FILE, "w").write("autonomy\n")
+                logger.info("[CAMERA] autonomy: camera_server must release the webcam")
+            elif active is False and os.path.exists(CAMERA_LOCK_FILE):
+                os.remove(CAMERA_LOCK_FILE)
+                logger.info("[CAMERA] manual: camera_server may use the webcam")
+        except OSError as e:
+            logger.error(f"[CAMERA] lock file {CAMERA_LOCK_FILE}: {e}")
+
+    def send(self, body: dict) -> bool:
+        if self.transport is None or self.transport.is_closing():
+            return False
+        self.transport.sendto(json.dumps(body).encode("utf-8"))
+        return True
+
+
+ROS_LINK: RosLink | None = RosLink() if ROVER_LINK else None
+
+
+def _drive_to_link(params: dict) -> dict:
+    """UI drive params -> gateway_link drive (linear and steer in -1..1; it scales
+    them to max_speed_mps and max_curvature, its own limits)."""
+    intent = str(params.get("intent", "STOP")).upper()
+    lin = float(params.get("linear_throttle", 0.0) or 0.0)
+    ang = float(params.get("angular_throttle", 0.0) or 0.0)
+    if UI_FORWARD_IS_NEGATIVE:
+        lin = -lin
+        intent = {"FORWARD": "REVERSE", "REVERSE": "FORWARD"}.get(intent, intent)
+    if abs(lin) < 0.01 and intent in ("FORWARD", "REVERSE"):
+        # Key-style intent with no throttle (REST clients).
+        lin = INTENT_THROTTLE if intent == "FORWARD" else -INTENT_THROTTLE
+    # LEFT/RIGHT alone ("pivot" in the UI): a car-like rover cannot turn on the
+    # spot, and spin steering is a recovery move only. No motion: use W+A / W+D.
+    if intent == "STOP" or abs(lin) < 0.01:
+        lin = ang = 0.0
+    steer = -ang if UI_LEFT_IS_NEGATIVE else ang
+    return {"type": "drive", "linear": lin, "steer": steer}
+
+
+def _num(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+async def _handle_mode_change(incoming: dict, ws):
+    """Backend MODE_CHANGE -> mission command. Autonomy mode alone never moves
+    the rover: it only arms the mission (MANUAL -> ARMED); START is separate."""
+    link = ROS_LINK
+    mode = str(incoming.get("mode", "")).lower()
+    want_auto = mode in ("autonomous", "autonomy", "auto")
+    link.selected_mode = "autonomous" if want_auto else "full_controlled"
+    state = link.mission_state
+    cmd, reason = None, None
+    if state is None:
+        reason = "rover state unknown (ROS link down)"
+    elif want_auto:
+        cmd = "ARM_AUTONOMY" if state == "MANUAL" else None
+    elif state == "ARMED":
+        cmd = "DISARM"
+    elif state in ("FAULT", "DONE"):
+        cmd = "TAKEOVER_MANUAL"
+    elif state != "MANUAL":
+        reason = f"mission running ({state}): INHIBIT or declare a failure first"
+    ok = reason is None and (cmd is None or link.send({"type": "mission", "cmd": cmd}))
+    if reason:
+        logger.warning(f"[MODE] {mode} refused: {reason}")
+    await ws.send(json.dumps({"type": "MODE_ACK", "requested": link.selected_mode,
+                              "accepted": bool(ok), "command": cmd, "reason": reason,
+                              "mode_context": link.mode_context()}))
+
+
+async def _handle_via_ros_link(incoming: dict, ws, msg_type: str):
+    """All actuation through gateway_link, with the lockout applied here first."""
+    link = ROS_LINK
+    cmd_id = incoming.get("cmd_id", "unknown")
+    if msg_type == "mission_command":
+        cmd = str(incoming.get("command") or incoming.get("cmd") or "").upper()
+        if link.autonomy_active is not False and cmd not in AUTONOMY_MISSION_COMMANDS + ("START", "DISARM"):
+            await _send_command_ack(ws, cmd_id, "REJECTED", f"LOCKED: {cmd} not allowed in autonomy")
+            return
+        body = {"type": "mission", "cmd": cmd}
+        if cmd == "START":
+            body["round_s"] = float(incoming.get("round_s") or 0) or None
+            body["round"] = str(incoming.get("round") or "prelim")
+            if not body["round_s"]:
+                await _send_command_ack(ws, cmd_id, "REJECTED", "START needs round_s")
+                return
+        ok = link.send(body)
+        await ws.send(json.dumps({"type": "MISSION_ACK", "command": cmd, "ok": ok,
+                                  "reason": None if ok else "ROS gateway link not ready"}))
+        return
+
+    target = incoming.get("target", "unspecified")
+    params = incoming.get("params") or {}
+    if link.autonomy_active is not False:
+        why = "autonomy active" if link.autonomy_active else "rover state unknown"
+        logger.warning(f"[LOCKOUT] dropped {target} command ({why})")
+        await _send_command_ack(ws, cmd_id, "REJECTED", f"LOCKED: {why}")
+        return
+
+    bodies = []
+    if target in ("drive", "locomotion"):
+        bodies.append(_drive_to_link(params))
+    elif target == "arm":
+        targets = incoming.get("targets") or params.get("targets") or []
+        targets = [t for t in targets if isinstance(t, dict)] if isinstance(targets, list) else []
+        if len(targets) > 1 and all(_num(t.get("target_value")) == 0.0 for t in targets):
+            targets = []                         # the UI's all-stop: one STOP
+            bodies.append({"type": "arm", "dir": "STOP"})
+        for t in targets:
+            if not isinstance(t, dict):
+                continue
+            act = ARM_IDS.get(str(t.get("actuator_id", "")).strip().upper())
+            try:
+                val = float(t.get("target_value", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if act is None or val != val:
+                continue
+            if val == 0.0:                       # key released
+                bodies.append({"type": "arm", "actuator": act, "dir": "STOP"})
+            else:                                # key held: repeats renew the move
+                bodies.append({"type": "arm", "actuator": act,
+                               "dir": "EXT" if val > 0 else "RET", "hold": True})
+    elif target in ("pan", "servo", "camera_pan"):
+        if params.get("angle_deg") is not None:
+            bodies.append({"type": "pan", "deg": params.get("angle_deg")})
+    if not bodies:
+        await _send_command_ack(ws, cmd_id, "REJECTED", f"Nothing to send for target '{target}'")
+        return
+    ok = all(link.send(b) for b in bodies)
+    await _send_command_ack(ws, cmd_id, "EXECUTED" if ok else "REJECTED",
+                            None if ok else "ROS gateway link not ready")
 
 
 # ==============================================================================
@@ -687,6 +977,9 @@ def _udp_ready(transport) -> bool:
 
 
 async def _send_command_ack(ws, cmd_id: str, state: str, error_code: str | None = None):
+    # The backend's CommandStateEnum has no EXECUTED: the gateway applied the
+    # command (forwarded to the controller), so report OUTPUT_APPLIED.
+    state = {"EXECUTED": "OUTPUT_APPLIED"}.get(state, state)
     ack = {
         "message_type": "command_ack",
         "cmd_id": cmd_id,
@@ -714,6 +1007,12 @@ async def handle_backend_message(
         pong_pkt = {"type": "PONG", "timestamp": incoming.get("timestamp")}
         await ws.send(json.dumps(pong_pkt))
         logger.info("Responded to server PING with PONG")
+
+    elif ROS_LINK is not None and msg_type == "MODE_CHANGE":
+        await _handle_mode_change(incoming, ws)
+
+    elif ROS_LINK is not None and msg_type in ("rover_command", "mission_command"):
+        await _handle_via_ros_link(incoming, ws, msg_type)
 
     elif msg_type == "rover_command":
         target = incoming.get("target", "unspecified")
@@ -778,7 +1077,7 @@ async def handle_backend_message(
             if uart_mgr and uart_mgr.write_command("esp32_locomotion", udp_cmd):
                 logger.info(f"[UART TX -> ESP32] Forwarded drive '{udp_cmd}' via {uart_mgr.bound_port('esp32_locomotion')}")
                 await _send_command_ack(ws, cmd_id, "EXECUTED")
-            elif _udp_ready(transport) and not (target_ip and target_ip.startswith("uart:")):
+            elif target_ip and _udp_ready(transport) and not target_ip.startswith("uart:"):
                 transport.sendto(payload_bytes, (target_ip, esp32_port))
                 logger.info(f"[UDP TX -> ESP32] Forwarded drive command '{udp_cmd}' to {target_ip}:{esp32_port}")
                 await _send_command_ack(ws, cmd_id, "EXECUTED")
@@ -818,7 +1117,7 @@ async def handle_backend_message(
                 if uart_mgr and uart_mgr.write_command("esp32_arm", cmd_str):
                     sent_any = True
                     logger.info(f"[UART TX -> ESP32-ARM] Forwarded arm '{cmd_str}' via {uart_mgr.bound_port('esp32_arm')}")
-                elif _udp_ready(arm_tx) and not (arm_ip and arm_ip.startswith("uart:")):
+                elif arm_ip and _udp_ready(arm_tx) and not arm_ip.startswith("uart:"):
                     arm_tx.sendto(payload_bytes, (arm_ip, ESP32_ARM_UDP_PORT))
                     sent_any = True
                     logger.info(f"[UDP TX -> ESP32-ARM] Forwarded arm command '{cmd_str}' to {arm_ip}:{ESP32_ARM_UDP_PORT}")
@@ -876,6 +1175,9 @@ async def _gateway_session(
                     hb_packet = hb_queue.get_nowait()
                     await ws.send(json.dumps(hb_packet))
                     logger.debug(f"[FORWARD] Dispatched heartbeat to backend (ctrl={hb_packet['controller']}, seq={hb_packet['sequence']})")
+                if ROS_LINK is not None:
+                    for hb_packet in ROS_LINK.heartbeats():
+                        await ws.send(json.dumps(hb_packet))
 
                 sequence += 1
                 packet = build_pi5_telemetry_envelope(sequence, tracker=tracker)
@@ -892,9 +1194,22 @@ async def _gateway_session(
         except (websockets.ConnectionClosed, asyncio.CancelledError):
             pass
 
+    async def link_heartbeat():
+        # gateway_link stops drive and arm in MANUAL when these stop coming
+        # (backend gone); it ignores the watchdog in autonomy.
+        try:
+            while ROS_LINK is not None:
+                ROS_LINK.send({"type": "heartbeat"})
+                await asyncio.sleep(ROVER_LINK_HEARTBEAT_SEC)
+        except asyncio.CancelledError:
+            pass
+
     rx_task = asyncio.create_task(rx_loop())
     tx_task = asyncio.create_task(tx_loop())
-    done, pending = await asyncio.wait([rx_task, tx_task], return_when=asyncio.FIRST_COMPLETED)
+    tasks = [rx_task, tx_task]
+    if ROS_LINK is not None:
+        tasks.append(asyncio.create_task(link_heartbeat()))
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()
 
@@ -913,7 +1228,7 @@ def _discover_backend_sync(discovery_port: int, timeout_sec: float = 0.85) -> Tu
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(timeout_sec)
         probe = json.dumps({"type": "ROVER_BACKEND_DISCOVER", "service": "rover_backend"}).encode("utf-8")
-        for target_ip in ("255.255.255.255", "10.42.0.255"):
+        for target_ip in DISCOVERY_BROADCASTS:
             try:
                 sock.sendto(probe, (target_ip, discovery_port))
             except OSError:
@@ -985,6 +1300,8 @@ async def run_gateway():
     # Start wired UART auto-discovery bridge (Pi 5 GPIO /dev/ttyAMA* & USB-Serial)
     uart_mgr = UARTBridgeManager(tracker, hb_queue, loop)
     uart_mgr.start()
+    if ROS_LINK is not None:
+        await ROS_LINK.start(loop)
 
     # On initial launch, probe LAN via UDP unless user explicitly pinned ROVER_BACKEND_HOST
     if not _ENV_BACKEND_HOST:
@@ -994,6 +1311,14 @@ async def run_gateway():
             logger.info(f"[DISCOVERY] Found Backend automatically at {active_host}:{active_port}")
 
     while True:
+        if not active_host:
+            discovered = await discover_backend_host()
+            if not discovered:
+                logger.warning("[DISCOVERY] No backend found; set ROVER_BACKEND_HOST. Retrying...")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.5, 15.0)
+                continue
+            active_host, active_port = discovered
         ws_url = f"ws://{active_host}:{active_port}/ws/rover"
         try:
             logger.info(f"Connecting to Windows Backend at {ws_url}...")

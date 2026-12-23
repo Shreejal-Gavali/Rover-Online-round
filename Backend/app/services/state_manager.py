@@ -22,8 +22,9 @@ class StateManager:
     ):
         self._telemetry: dict[tuple[str, str], TelemetryValue] = {}
         self._last_sequence: dict[tuple[str, str], int] = {}
-        self._mode_context: Optional[ModeContext] = None
-        self._operator_mode_override: Optional[ModeContext] = None
+        self._mode_context: Optional[ModeContext] = None   # as the Pi reports it
+        self._operator_selected: Optional[RoverMode] = None
+        self._autonomy: Optional[Dict[str, Any]] = None
         self._last_message_time: datetime | None = None
         self._data_source: str = "hardware"
         self._last_hardware_telemetry_time: float = 0.0
@@ -41,18 +42,36 @@ class StateManager:
         self._pi5_system_metrics = metrics
 
     def set_operator_mode(self, mode: RoverMode) -> ModeContext:
-        ctx = ModeContext(
-            selected_mode=mode,
-            confirmed_mode=mode,
-            autonomy_active=(mode == RoverMode.AUTONOMOUS),
+        """The operator's request only. The confirmed mode is what the Pi reports."""
+        self._operator_selected = mode
+        return self.mode_context()
+
+    def set_pi_mode_context(self, ctx: Any) -> None:
+        try:
+            self._mode_context = ModeContext(**ctx) if isinstance(ctx, dict) else None
+        except Exception:
+            pass
+
+    def set_autonomy(self, autonomy: Any) -> None:
+        """One-way mission telemetry from the rover (state, cycle, time left, faults)."""
+        self._autonomy = autonomy if isinstance(autonomy, dict) else None
+
+    def mode_context(self) -> ModeContext:
+        pi = self._mode_context
+        if pi is None and settings.mode == "SIMULATION" and self._operator_selected:
+            sel = self._operator_selected            # no Pi: the mock follows at once
+            return ModeContext(selected_mode=sel, confirmed_mode=sel,
+                               autonomy_active=(sel == RoverMode.AUTONOMOUS))
+        return ModeContext(
+            selected_mode=self._operator_selected or (pi.selected_mode if pi else None),
+            confirmed_mode=pi.confirmed_mode if pi else None,
+            autonomy_active=pi.autonomy_active if pi else None,
         )
-        self._operator_mode_override = ctx
-        self._mode_context = ctx
-        return ctx
 
     def is_autonomy_active(self) -> bool:
-        ctx = self._operator_mode_override or self._mode_context
-        return bool(ctx and ctx.autonomy_active)
+        """Blocks manual commands: requested OR confirmed autonomy."""
+        ctx = self.mode_context()
+        return ctx.selected_mode == RoverMode.AUTONOMOUS or bool(ctx.autonomy_active)
 
     def get_data_source(self) -> str:
         return self._data_source
@@ -125,8 +144,7 @@ class StateManager:
             accepted_samples_dict.append(sample.model_dump(mode="json"))
 
         if accepted > 0:
-            if self._operator_mode_override is None:
-                self._mode_context = message.mode_context
+            self._mode_context = message.mode_context
             self._last_message_time = message.timestamp
 
             # Correction 4: Require valid, accepted hardware telemetry before marking hardware active
@@ -222,7 +240,7 @@ class StateManager:
             "system_metrics": self._pi5_system_metrics,
         }
 
-        active_mode_ctx = self._operator_mode_override or self._mode_context
+        active_mode_ctx = self.mode_context()
         return {
             "schema_version": "1.0",
             "message_type": "telemetry_snapshot",
@@ -240,6 +258,7 @@ class StateManager:
                 if active_mode_ctx
                 else None
             ),
+            "autonomy": self._autonomy,
             "telemetry": [
                 sample.model_dump(mode="json")
                 for sample in self._telemetry.values()
@@ -257,7 +276,8 @@ class StateManager:
         self._telemetry.clear()
         self._last_sequence.clear()
         self._mode_context = None
-        self._operator_mode_override = None
+        self._operator_selected = None
+        self._autonomy = None
         self._last_message_time = None
         self._data_source = "hardware"
         self._last_hardware_telemetry_time = 0.0

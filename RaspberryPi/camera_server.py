@@ -58,6 +58,17 @@ IDLE_STOP_SECONDS = float(os.getenv("CAMERA_IDLE_STOP_SECONDS", "20.0"))
 
 SHUTDOWN_EVENT = threading.Event()
 
+# One webcam, two users: in autonomy the rover's ArUco localizer needs it.
+# gateway_client.py creates this file while the rover reports autonomy_active
+# and removes it in manual; while it exists this server holds no camera.
+CAMERA_LOCK_FILE = os.getenv("ROVER_CAMERA_LOCK") or os.path.join(
+    os.getenv("XDG_RUNTIME_DIR") or "/tmp", "rover_camera_lock")
+LOCKED_MESSAGE = "camera in use by autonomy (ArUco localizer)"
+
+
+def camera_locked() -> bool:
+    return os.path.exists(CAMERA_LOCK_FILE)
+
 
 def _create_capture(device_index: int) -> cv2.VideoCapture:
     if sys.platform.startswith("linux"):
@@ -111,7 +122,7 @@ class CameraWorker:
         self._quality: int = CAMERA_QUALITY
 
     def mark_viewer_active(self) -> None:
-        if SHUTDOWN_EVENT.is_set():
+        if SHUTDOWN_EVENT.is_set() or camera_locked():
             return
         with self._lock:
             self._last_viewer_ts = time.monotonic()
@@ -225,6 +236,14 @@ class CameraWorker:
 
         try:
             while not SHUTDOWN_EVENT.is_set():
+                if camera_locked():
+                    with self._lock:
+                        self._running = False
+                        self._online = False
+                        self._latest_jpeg = None
+                        self._last_error = LOCKED_MESSAGE
+                    logger.info("cam=%d: releasing the webcam, %s", self.cam_id, LOCKED_MESSAGE)
+                    break
                 with self._lock:
                     if not self._running:
                         break
@@ -423,7 +442,8 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 200,
                 {
-                    "status": "OK",
+                    "status": "LOCKED_AUTONOMY" if camera_locked() else "OK",
+                    "autonomy_lock": camera_locked(),
                     "port": CAMERA_PORT,
                     "width": CAMERA_WIDTH,
                     "height": CAMERA_HEIGHT,
@@ -442,6 +462,10 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/cameras/rescan":
             self._send_json(200, {"cameras": REGISTRY.refresh_devices()})
+            return
+
+        if (path.startswith("/snapshot") or path.startswith("/stream")) and camera_locked():
+            self._send_json(503, {"error": LOCKED_MESSAGE, "autonomy_lock": True})
             return
 
         if path.startswith("/snapshot"):
@@ -485,7 +509,7 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
 
             try:
                 self._write_mjpeg_frame(first_frame)
-                while not SHUTDOWN_EVENT.is_set():
+                while not SHUTDOWN_EVENT.is_set() and not camera_locked():
                     frame, seq = worker.get_frame(timeout=3.0, last_seq=last_seq)
                     if frame is None or seq == last_seq:
                         continue

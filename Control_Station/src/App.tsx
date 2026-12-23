@@ -4,6 +4,7 @@ import { useConnectionAndLogService } from "./services/rovertelemetry";
 import { useKeyboardDrive, computeSidePowers, type DriveIntent } from "./hooks/useKeyboardDrive";
 import { useKeyboardArm } from "./hooks/useKeyboardArm";
 import { Header } from "./components/common/Header";
+import { MissionStrip } from "./components/common/MissionStrip";
 import { LoadingScreen } from "./components/common/LoadingScreen";
 import { LocomotionControl } from "./components/driving/LocomotionControl";
 import { ArmControl } from "./components/arm/ArmControl";
@@ -22,6 +23,9 @@ function App() {
     armingState,
     activeFault,
     operationMode,
+    mission,
+    confirmedMode,
+    sendMissionCommand,
     latencyMs,
     wheelRpms,
     wheelEncoders,
@@ -174,6 +178,11 @@ function App() {
           onArm={armRover}
           onDisarm={disarmRover}
           onClearFault={clearFault}
+        />
+        <MissionStrip
+          mission={mission}
+          confirmedMode={confirmedMode}
+          onMissionCommand={(cmd, round) => void sendMissionCommand(cmd, round)}
         />
         {isAutonomyLocked && (
           <div className="cs-safety-banner cs-banner-autonomy" role="status">

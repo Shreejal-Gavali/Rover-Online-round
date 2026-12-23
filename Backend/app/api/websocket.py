@@ -24,6 +24,13 @@ logger = logging.getLogger("rover.websocket")
 # Stage 6A Safety Interlock: Default-Deny Outbound Gateway Message Types
 # Only explicitly permitted non-actuating message types are allowed over the wire.
 ALLOWED_STAGE6A_GATEWAY_MESSAGE_TYPES = frozenset({"PING", "PONG", "GATEWAY_CONFIG", "DIAGNOSTIC_QUERY"})
+# Rover control messages that never drive a motor by themselves: the mode
+# request (autonomy only arms the mission) and mission commands (START, INHIBIT,
+# DISARM, DECLARE_FAILURE, TAKEOVER_MANUAL). The Pi's mission state machine and
+# lockout decide what each may do. INHIBIT must always get through.
+ROVER_CONTROL_MESSAGE_TYPES = frozenset({"MODE_CHANGE", "mission_command"})
+MISSION_COMMANDS = frozenset({"ARM_AUTONOMY", "START", "DISARM", "INHIBIT",
+                              "DECLARE_FAILURE", "TAKEOVER_MANUAL"})
 
 
 class OperatorWebSocketManager:
@@ -66,6 +73,25 @@ class RoverGatewayWebSocketManager:
             self.active_gateway = None
             safety_engine.set_gateway_link(LinkStateEnum.DISCONNECTED)
 
+    async def broadcast(self, message: dict[str, Any]) -> bool:
+        """Send a rover control message (MODE_CHANGE, mission_command) to the Pi.
+        Returns True if it was delivered. Actuator commands still go through
+        dispatch_command and its default-deny interlock."""
+        msg_type = message.get("message_type") or message.get("type")
+        if msg_type not in ROVER_CONTROL_MESSAGE_TYPES:
+            logger.warning(f"[STAGE 6A INTERLOCK] broadcast refused '{msg_type}' (not a control message)")
+            return False
+        if not self.active_gateway:
+            logger.warning(f"[DISPATCH -> PI] '{msg_type}' not delivered: Pi gateway not connected")
+            return False
+        try:
+            await self.active_gateway.send_json(message)
+            logger.info(f"[DISPATCH -> PI] {msg_type} {message.get('mode') or message.get('command')}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to send {msg_type} to Pi gateway: {e}")
+            return False
+
     async def dispatch_command(self, packet: dict[str, Any]) -> bool:
         """
         Forward packet to connected Raspberry Pi 5.
@@ -105,6 +131,31 @@ class RoverGatewayWebSocketManager:
 
 operator_ws_manager = OperatorWebSocketManager()
 rover_ws_manager = RoverGatewayWebSocketManager()
+
+
+async def send_mission_command(data: dict[str, Any]) -> tuple[bool, str]:
+    """Operator mission command (Start, INHIBIT, ...) -> the Pi's mission node."""
+    import uuid
+    command = str(data.get("command", "")).upper()
+    if command not in MISSION_COMMANDS:
+        return False, f"Unknown mission command '{command}'"
+    packet: dict[str, Any] = {"message_type": "mission_command", "cmd_id": str(uuid.uuid4()),
+                              "command": command}
+    if command == "START":
+        try:
+            packet["round_s"] = float(data.get("round_s") or 0)
+        except (TypeError, ValueError):
+            packet["round_s"] = 0.0
+        packet["round"] = str(data.get("round") or "prelim")
+        if packet["round_s"] <= 0:
+            return False, "START needs the round length (round_s)"
+    if command != "INHIBIT":
+        safety_engine.record_operator_activity()
+    delivered = await rover_ws_manager.broadcast(packet)
+    await TelemetryRepository.log_event(
+        "INFO" if delivered else "WARN", "MISSION",
+        f"Mission command {command} {'sent to the rover' if delivered else 'NOT delivered (Pi offline)'}")
+    return delivered, "sent to the rover" if delivered else "Pi gateway not connected"
 
 
 async def _simulate_gateway_dispatch(packet: dict[str, Any]) -> bool:
@@ -408,22 +459,31 @@ async def operator_websocket_endpoint(websocket: WebSocket):
                     )
                     state_mgr = get_active_state_manager()
                     ctx = state_mgr.set_operator_mode(target_mode)
+                    delivered = await rover_ws_manager.broadcast({
+                        "type": "MODE_CHANGE",
+                        "mode": target_mode.value,
+                    })
                     snapshot = state_mgr.get_snapshot()
                     await operator_ws_manager.broadcast(snapshot)
                     await legacy_ws_manager.broadcast(snapshot)
-                    await rover_ws_manager.broadcast({
-                        "type": "MODE_CHANGE",
-                        "mode": target_mode.value,
-                        "autonomy_active": ctx.autonomy_active,
-                    })
+                    ok = delivered or settings.mode == "SIMULATION"
                     await websocket.send_json({
                         "type": "MODE_RESULT",
-                        "success": True,
+                        "success": ok,
                         "mode": target_mode.value,
+                        # The rover confirms with its telemetry (mode_context.confirmed_mode).
                         "autonomy_active": ctx.autonomy_active,
+                        "mode_context": ctx.model_dump(mode="json"),
+                        "message": None if ok else "Pi gateway not connected: mode not sent",
                     })
                 except Exception as e:
                     await websocket.send_json({"type": "MODE_RESULT", "success": False, "error": str(e)})
+
+            elif msg_type == "MISSION_COMMAND":
+                success, message = await send_mission_command(data)
+                await websocket.send_json({"type": "MISSION_RESULT", "success": success,
+                                           "command": str(data.get("command", "")).upper(),
+                                           "message": message})
 
             elif msg_type == "ARM_ROVER":
                 success, msg = await safety_engine.arm_rover()
@@ -498,6 +558,10 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                     # Ingest host system metrics if supplied
                     if "system_metrics" in data and isinstance(data["system_metrics"], dict):
                         state_mgr.set_pi5_system_metrics(data["system_metrics"])
+                    # The rover's own mode (confirmed) and one-way mission telemetry
+                    if "mode_context" in data:
+                        state_mgr.set_pi_mode_context(data.get("mode_context"))
+                    state_mgr.set_autonomy(data.get("autonomy"))
 
                     telemetry_msg = TelemetryMessage(**data) if "schema_version" in data else None
                     if telemetry_msg:
@@ -566,9 +630,19 @@ async def rover_websocket_endpoint(websocket: WebSocket):
                 except Exception as e:
                     logger.error(f"Error ingesting hardware telemetry from Pi: {e}")
 
+            elif msg_type in ("MODE_ACK", "MISSION_ACK"):
+                # The Pi's answer to a mode request or mission command: show it.
+                await operator_ws_manager.broadcast(data)
+                await legacy_ws_manager.broadcast(data)
+                if data.get("reason"):
+                    await TelemetryRepository.log_event(
+                        "WARN", "MISSION", f"{msg_type}: {data.get('requested') or data.get('command')} "
+                        f"refused: {data.get('reason')}")
+
             elif msg_type == "command_ack":
                 try:
-                    ack = CommandAckMessage(**data)
+                    ack = CommandAckMessage(**{k: v for k, v in data.items()
+                                               if k not in ("message_type", "type")})
                     await command_manager.handle_acknowledgement(ack)
                 except Exception as e:
                     logger.error(f"Error handling command ack: {e}")
