@@ -103,6 +103,7 @@ UI_LEFT_IS_NEGATIVE = os.getenv("ROVER_UI_LEFT_IS_NEGATIVE", "true").lower() == 
 CAMERA_LOCK_FILE = os.getenv("ROVER_CAMERA_LOCK") or os.path.join(
     os.getenv("XDG_RUNTIME_DIR") or "/tmp", "rover_camera_lock")
 INTENT_THROTTLE = float(os.getenv("ROVER_INTENT_THROTTLE", "0.5"))
+DRIVE_GAP_LOG_S = 0.5   # log a held key whose repeats (every 150 ms) arrive this late
 DISCOVERY_BROADCASTS = [h.strip() for h in
                         os.getenv("ROVER_DISCOVERY_BROADCAST", "255.255.255.255").split(",") if h.strip()]
 
@@ -949,6 +950,16 @@ async def _handle_via_ros_link(incoming: dict, ws, msg_type: str):
         bodies.append(body)
         # One line per change (the UI repeats every 150 ms while a key is held).
         key = (params.get("intent"), params.get("linear_throttle"), params.get("angular_throttle"))
+        now = time.monotonic()
+        held = getattr(link, "last_drive_moving", False)
+        gap = now - getattr(link, "last_drive_at", now)
+        if held and gap > DRIVE_GAP_LOG_S:
+            # A held key repeats every 150 ms; gateway_link stops after 0.8 s
+            # without one. Shows whether late repeats come from the laptop side.
+            logger.warning(f"[DRIVE] gap {gap:.2f} s since the previous drive command "
+                           f"while a key was held")
+        link.last_drive_at = now
+        link.last_drive_moving = str(key[0]).upper() != "STOP"
         if key != getattr(link, "last_drive_log", None):
             link.last_drive_log = key
             logger.info(f"[DRIVE] UI intent={key[0]} linear_throttle={key[1]} "
