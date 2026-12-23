@@ -951,7 +951,14 @@ async def _handle_via_ros_link(incoming: dict, ws, msg_type: str):
 
     bodies = []
     if target in ("drive", "locomotion"):
-        bodies.append(_drive_to_link(params))
+        body = _drive_to_link(params)
+        bodies.append(body)
+        # One line per change (the UI repeats every 150 ms while a key is held).
+        key = (params.get("intent"), params.get("linear_throttle"), params.get("angular_throttle"))
+        if key != getattr(link, "last_drive_log", None):
+            link.last_drive_log = key
+            logger.info(f"[DRIVE] UI intent={key[0]} linear_throttle={key[1]} "
+                        f"angular_throttle={key[2]} -> {body}")
     elif target == "arm":
         targets = incoming.get("targets") or params.get("targets") or []
         targets = [t for t in targets if isinstance(t, dict)] if isinstance(targets, list) else []
