@@ -1,9 +1,12 @@
 import asyncio
+import logging
 import time
 from typing import Callable, Coroutine, Any
 from app.core.config import settings
 from app.schemas.device import SoftwareArmingState, LinkStateEnum
 from app.database.repository import TelemetryRepository
+
+logger = logging.getLogger(__name__)
 
 
 class SafetyEngine:
@@ -16,6 +19,7 @@ class SafetyEngine:
         self._arming_state: SoftwareArmingState = SoftwareArmingState.DISARMED
         self._active_fault: str | None = None
         self._last_operator_heartbeat: float = time.time()
+        self._last_operator_source: str | None = None
         self._last_rover_heartbeat: float = time.time()
         self._last_drive_controller_heartbeat: float = 0.0
         self._last_drive_controller_seq: int = -1
@@ -68,9 +72,10 @@ class SafetyEngine:
     def register_failsafe_callback(self, cb: Callable[[], Coroutine[Any, Any, None]]):
         self._on_failsafe_callbacks.append(cb)
 
-    def record_operator_activity(self):
+    def record_operator_activity(self, source: str | None = None):
         """Update last operator activity timestamp."""
         self._last_operator_heartbeat = time.time()
+        self._last_operator_source = source
 
     def record_rover_heartbeat(self):
         """Update last rover gateway activity timestamp."""
@@ -205,6 +210,19 @@ class SafetyEngine:
         op_timeout_ms = settings.watchdogs.operator_heartbeat_timeout_ms
         if op_timeout_ms and self._arming_state == SoftwareArmingState.ARMED:
             if (now - self._last_operator_heartbeat) > (op_timeout_ms / 1000.0):
+                # Logging only (2026-12-24): what the gap was and what reset it last,
+                # to tell a throttled/frozen browser tab from a reconnect.
+                try:
+                    from app.api.websocket import operator_ws_manager
+                    n_ops = len(operator_ws_manager.active_operators)
+                except Exception:
+                    n_ops = None
+                logger.warning(
+                    "[HEARTBEAT] operator timeout: %.1f s since the last operator message "
+                    "(last: %s); %s operator connection(s) open",
+                    now - self._last_operator_heartbeat,
+                    self._last_operator_source or "unknown", n_ops,
+                )
                 await self.latch_fault(f"Operator heartbeat timeout (> {op_timeout_ms} ms)")
 
         # 2. Rover Gateway Heartbeat

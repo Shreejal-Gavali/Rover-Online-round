@@ -85,3 +85,25 @@ async def test_arm_controller_heartbeat_and_timeout():
     reaccepted = engine.record_arm_controller_heartbeat(sequence=1)
     assert reaccepted is True
     assert engine.arm_controller_link == LinkStateEnum.CONNECTED
+
+
+@pytest.mark.anyio
+async def test_operator_timeout_logs_the_gap_and_what_reset_it_last(caplog):
+    """Logging only (2026-12-24): the fault text and timing stay the same."""
+    import logging
+    engine = SafetyEngine()
+    await engine.arm_rover()
+    engine.record_operator_activity("ws PING")
+    old = settings.watchdogs.operator_heartbeat_timeout_ms
+    settings.watchdogs.operator_heartbeat_timeout_ms = 5000
+    try:
+        engine._last_operator_heartbeat = time.time() - 6.2
+        with caplog.at_level(logging.WARNING, logger="app.safety.safety_engine"):
+            await engine.check_watchdogs()
+        assert engine.active_fault == "Operator heartbeat timeout (> 5000 ms)"
+        line = next(r.getMessage() for r in caplog.records if "[HEARTBEAT]" in r.getMessage())
+        assert "6.2 s since the last operator message" in line
+        assert "last: ws PING" in line
+        assert "operator connection(s) open" in line
+    finally:
+        settings.watchdogs.operator_heartbeat_timeout_ms = old

@@ -71,11 +71,15 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
       : "STOP"
     : "STOP";
 
-  const sidePowers = computeSidePowers(
-    effectiveIntent,
-    effectiveMix?.linearThrottle ?? 0,
-    effectiveMix?.angularThrottle ?? 0
-  );
+  // While DISARMED the backend refuses drive commands, so keys must not look
+  // like they drive: no power and no direction in the views and bank labels.
+  const sidePowers = isArmed
+    ? computeSidePowers(
+        effectiveIntent,
+        effectiveMix?.linearThrottle ?? 0,
+        effectiveMix?.angularThrottle ?? 0
+      )
+    : { left: 0, right: 0 };
 
   const effectiveSteerDeg = effectiveMix?.steeringAngleDeg ?? 0;
   const isLocoConnected = esp32LocomotionStatus === "CONNECTED";
@@ -166,7 +170,7 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
             wheelEncoders={wheelEncoders}
             wheelStates={wheelStates}
             speed={roverSpeed}
-            activeDirection={activeKeys.length > 0 ? activeKeys.join("").toUpperCase() : null}
+            activeDirection={isArmed && activeKeys.length > 0 ? activeKeys.join("").toUpperCase() : null}
             esp32LocomotionStatus={esp32LocomotionStatus}
             leftPower={sidePowers.left}
             rightPower={sidePowers.right}
@@ -209,7 +213,7 @@ export const LocomotionControl: React.FC<LocomotionControlProps> = ({
               <span className="panel-sub-label">STEERING</span>
               <strong
                 className="font-mono"
-                style={{ fontSize: "14px", color: effectiveSteerDeg === 0 ? "#ffffff" : "#22c55e" }}
+                style={{ fontSize: "14px", color: !isArmed || effectiveSteerDeg === 0 ? "#ffffff" : "#22c55e" }}
               >
                 {effectiveSteerDeg > 0 ? `+${effectiveSteerDeg}° R` : effectiveSteerDeg < 0 ? `${effectiveSteerDeg}° L` : "0°"}
               </strong>

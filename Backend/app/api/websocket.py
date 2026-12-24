@@ -404,7 +404,7 @@ async def operator_websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "RTT_PONG", "timestamp": data.get("timestamp")})
                 continue
 
-            safety_engine.record_operator_activity()
+            safety_engine.record_operator_activity(f"ws {msg_type}")
 
             if msg_type in ("PING", "HEARTBEAT"):
                 await websocket.send_json({"type": "PONG", "timestamp": data.get("timestamp")})
