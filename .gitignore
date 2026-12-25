@@ -3,3 +3,7 @@
 Backend/.env
 Backend/db_archive/
 RaspberryPi/__pycache__/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
