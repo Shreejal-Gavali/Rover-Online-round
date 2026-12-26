@@ -185,7 +185,7 @@ export interface ConnectionAndLogServiceState {
   lastMessageReceived?: string | null;
 }
 
-export type MissionCommand = "START" | "INHIBIT" | "DECLARE_FAILURE";
+export type MissionCommand = "START" | "INHIBIT" | "DECLARE_FAILURE" | "AUTO_DIG" | "AUTO_DUMP";
 
 export interface MissionStatus {
   state: string;               // MANUAL, ARMED, LOCALIZE, ..., DONE, FAULT

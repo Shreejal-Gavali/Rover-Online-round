@@ -28,6 +28,9 @@ export const MissionStrip: React.FC<MissionStripProps> = ({ mission, confirmedMo
   const state = mission?.state ?? "UNKNOWN";
   const faulted = state === "FAULT" || mission?.nav_link_fault === true;
   const canStart = state === "ARMED";
+  // Backup (2026-12-26): one automatic dig or dump where the rover stands, from
+  // MANUAL only; the rover returns to MANUAL so you can drive by remote again.
+  const canArmJob = state === "MANUAL";
   const fault =
     state === "FAULT" ? mission?.reason || "FAULT"
       : mission?.nav_link_fault ? "Mega link lost"
@@ -71,6 +74,24 @@ export const MissionStrip: React.FC<MissionStripProps> = ({ mission, confirmedMo
           }}
         >
           START
+        </button>
+        <button
+          type="button"
+          className="header-action-btn arm"
+          disabled={!canArmJob}
+          title={canArmJob ? "One automatic dig here, then back to manual" : "Only in MANUAL"}
+          onClick={() => onMissionCommand("AUTO_DIG")}
+        >
+          AUTO DIG
+        </button>
+        <button
+          type="button"
+          className="header-action-btn arm"
+          disabled={!canArmJob}
+          title={canArmJob ? "One automatic dump here, then back to manual" : "Only in MANUAL"}
+          onClick={() => onMissionCommand("AUTO_DUMP")}
+        >
+          AUTO DUMP
         </button>
         <button
           type="button"

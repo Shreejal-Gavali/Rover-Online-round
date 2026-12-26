@@ -61,6 +61,10 @@ async def test_mission_commands(monkeypatch):
     assert [(m["message_type"], m["command"]) for m in sent] == [
         ("mission_command", "INHIBIT"), ("mission_command", "START")]
     assert sent[1]["round_s"] == 600.0 and sent[1]["round"] == "prelim"
+    sent.clear()
+    for cmd in ("AUTO_DIG", "auto_dump"):        # the backup: one dig or dump alone
+        assert (await wsmod.send_mission_command({"command": cmd}))[0] is True
+    assert [m["command"] for m in sent] == ["AUTO_DIG", "AUTO_DUMP"]
 
 
 class FakeLink:

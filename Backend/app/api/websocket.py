@@ -29,8 +29,10 @@ ALLOWED_STAGE6A_GATEWAY_MESSAGE_TYPES = frozenset({"PING", "PONG", "GATEWAY_CONF
 # DISARM, DECLARE_FAILURE, TAKEOVER_MANUAL). The Pi's mission state machine and
 # lockout decide what each may do. INHIBIT must always get through.
 ROVER_CONTROL_MESSAGE_TYPES = frozenset({"MODE_CHANGE", "mission_command"})
+# AUTO_DIG / AUTO_DUMP (2026-12-26): one automatic dig or dump where the rover
+# stands, from MANUAL only (the backup: a person drives by remote in between).
 MISSION_COMMANDS = frozenset({"ARM_AUTONOMY", "START", "DISARM", "INHIBIT",
-                              "DECLARE_FAILURE", "TAKEOVER_MANUAL"})
+                              "DECLARE_FAILURE", "TAKEOVER_MANUAL", "AUTO_DIG", "AUTO_DUMP"})
 
 
 class OperatorWebSocketManager:
