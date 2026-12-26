@@ -15,6 +15,9 @@ interface HeaderProps {
   onArm?: () => void;
   onDisarm?: () => void;
   onClearFault?: () => void;
+  // Operator STOP: stops drive and arm and clears the Mega's POWER latch
+  // (power cut / E-stop or wheel stall). Press it before releasing the E-stop.
+  onStop?: () => void;
 }
 
 const isOnline = (st?: DeviceConnectionStatus) => st === "CONNECTED";
@@ -32,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   onArm,
   onDisarm,
   onClearFault,
+  onStop,
 }) => {
   const isAutonomy = operationMode === "AUTONOMY";
   const rttHealthy = latencyMs !== null && latencyMs < 150;
@@ -64,6 +68,19 @@ export const Header: React.FC<HeaderProps> = ({
               ARM ROVER
             </button>
           )}
+          <button
+            type="button"
+            onClick={onStop}
+            disabled={isAutonomy}
+            className="header-action-btn disarm"
+            title={
+              isAutonomy
+                ? "Autonomy: use INHIBIT"
+                : "STOP drive and arm; clears the rover's power latch. Press before releasing the E-stop."
+            }
+          >
+            STOP
+          </button>
         </div>
 
         <button

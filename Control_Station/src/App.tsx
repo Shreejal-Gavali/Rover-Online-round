@@ -178,6 +178,16 @@ function App() {
           onArm={armRover}
           onDisarm={disarmRover}
           onClearFault={clearFault}
+          onStop={() => {
+            void sendDriveCommand("STOP", 0);
+            // "operator_stop": the gateway sends one STOP that also clears the
+            // Mega's power latch (window-blur all-stops never clear it).
+            void sendArmCommand([
+              { actuator_id: "a1", target_value: 0, unit: "operator_stop" },
+              { actuator_id: "a2", target_value: 0, unit: "operator_stop" },
+              { actuator_id: "a3", target_value: 0, unit: "operator_stop" },
+            ]);
+          }}
         />
         <MissionStrip
           mission={mission}

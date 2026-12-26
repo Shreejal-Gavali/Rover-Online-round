@@ -135,6 +135,19 @@ async def test_arm_hold_release_and_all_stop(gw):
 
 
 @pytest.mark.anyio
+async def test_stop_button_is_the_operator_stop(gw):
+    """The UI's STOP button ("operator_stop") -> {"type": "stop"}: gateway_link stops
+    drive and arm and clears the Mega's POWER latch. Other all-stops never clear it."""
+    g, link = gw
+    ws = AsyncMock()
+    await g._handle_via_ros_link({"message_type": "rover_command", "cmd_id": "c", "target": "arm",
+                                  "targets": [{"actuator_id": a, "target_value": 0,
+                                               "unit": "operator_stop"} for a in ("a1", "a2", "a3")]},
+                                 ws, "rover_command")
+    assert link.sent == [{"type": "stop"}]
+
+
+@pytest.mark.anyio
 async def test_mode_change_maps_to_mission_commands(gw):
     g, link = gw
     ws = AsyncMock()

@@ -112,13 +112,17 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           <line x1="170" y1="15" x2="170" y2="315" stroke="#252b31" strokeDasharray="3 3" />
           <line x1="15" y1="165" x2="325" y2="165" stroke="#252b31" strokeDasharray="3 3" />
 
-          {/* Forward Direction Indicator */}
+          {/* Forward Direction Indicator: FRONT = the LiDAR end for UI, remote and
+              autonomy alike (2026-12-27); the arm is at the rear. */}
           <g transform="translate(170, 32)">
             <polygon points="0,-10 -7,4 7,4" fill="#ffffff" />
             <text x="0" y="15" fill="#88939e" fontSize="9" textAnchor="middle" letterSpacing="1">
-              FORWARD
+              FRONT = LIDAR
             </text>
           </g>
+          <text x="170" y="322" fill="#88939e" fontSize="9" textAnchor="middle" letterSpacing="1">
+            REAR = ARM
+          </text>
 
           {/* Rocker-Bogie Suspension Linkages (Left Side) */}
           <line x1="60" y1="65" x2="85" y2="155" stroke="#3d454f" strokeWidth="4" />
@@ -136,7 +140,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
           <line x1="85" y1="155" x2="255" y2="155" stroke="#2d333b" strokeWidth="3" strokeDasharray="4 2" />
 
           {/* 6 Drive Wheels */}
-          {/* 1. Front-Left (FL) - own steering servo (pin 35) */}
+          {/* 1. Front-Left (FL) - own steering servo (pin 41) */}
           <g transform={`rotate(${cornerTilt(0)}, 59, 65)`}>
             <rect
               x="45"
@@ -170,7 +174,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="36" y="164" fill="#e4e4e7" fontSize="7" textAnchor="end">{wheelRpms.ml} rpm</text>
           )}
 
-          {/* 3. Rear-Left (RL) - own steering servo (pin 39) */}
+          {/* 3. Rear-Left (RL) - own steering servo (pin 37) */}
           <g transform={`rotate(${cornerTilt(2)}, 59, 255)`}>
             <rect
               x="45"
@@ -188,7 +192,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="36" y="259" fill="#e4e4e7" fontSize="7" textAnchor="end">{wheelRpms.rl} rpm</text>
           )}
 
-          {/* 4. Front-Right (FR) - own steering servo (pin 37) */}
+          {/* 4. Front-Right (FR) - own steering servo (pin 39) */}
           <g transform={`rotate(${cornerTilt(1)}, 281, 65)`}>
             <rect
               x="267"
@@ -222,7 +226,7 @@ export const RoverTopDown: React.FC<RoverTopDownProps> = ({
             <text x="303" y="164" fill="#e4e4e7" fontSize="7" textAnchor="start">{wheelRpms.mr} rpm</text>
           )}
 
-          {/* 6. Rear-Right (RR) - own steering servo (pin 41) */}
+          {/* 6. Rear-Right (RR) - own steering servo (pin 35) */}
           <g transform={`rotate(${cornerTilt(3)}, 281, 255)`}>
             <rect
               x="267"

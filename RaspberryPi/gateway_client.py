@@ -997,8 +997,12 @@ async def _handle_via_ros_link(incoming: dict, ws, msg_type: str):
         targets = incoming.get("targets") or params.get("targets") or []
         targets = [t for t in targets if isinstance(t, dict)] if isinstance(targets, list) else []
         if len(targets) > 1 and all(_num(t.get("target_value")) == 0.0 for t in targets):
-            targets = []                         # the UI's all-stop: one STOP
-            bodies.append({"type": "arm", "dir": "STOP"})
+            # The UI's all-stop: one STOP. From the STOP button ("operator_stop")
+            # it is the operator's STOP, which also clears the Mega's POWER latch
+            # (power cut or wheel stall, 2026-12-27); automatic all-stops never do.
+            operator = any(t.get("unit") == "operator_stop" for t in targets)
+            targets = []
+            bodies.append({"type": "stop"} if operator else {"type": "arm", "dir": "STOP"})
         for t in targets:
             if not isinstance(t, dict):
                 continue
