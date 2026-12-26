@@ -40,6 +40,9 @@ except ImportError:
     print("Or via apt:             sudo apt update && sudo apt install -y python3-opencv")
     sys.exit(1)
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from link_budget import LinkBudget  # noqa: E402  (next to this file)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (Pi5-Camera) %(message)s",
@@ -54,9 +57,13 @@ CAMERA_HEIGHT = int(os.getenv("CAMERA_HEIGHT", "480"))
 CAMERA_FPS = max(5, min(30, int(os.getenv("CAMERA_FPS", "15"))))
 CAMERA_QUALITY = max(25, min(95, int(os.getenv("CAMERA_QUALITY", "45"))))
 CAMERA_MAX_AVG_KBPS = float(os.getenv("CAMERA_MAX_AVG_KBPS", "3400"))
+# Total for ALL cameras and viewers together (two webcams since 2026-12-26):
+# the rest of the 4,000 Kbps is telemetry and commands.
+CAMERA_LINK_KBPS = float(os.getenv("CAMERA_LINK_KBPS", "3400"))
 IDLE_STOP_SECONDS = float(os.getenv("CAMERA_IDLE_STOP_SECONDS", "20.0"))
 
 SHUTDOWN_EVENT = threading.Event()
+LINK_BUDGET = LinkBudget(CAMERA_LINK_KBPS)
 
 # One webcam, two users: in autonomy the rover's ArUco localizer needs it.
 # gateway_client.py creates this file while the rover reports autonomy_active
@@ -484,6 +491,7 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(frame)))
             self.end_headers()
+            LINK_BUDGET.spend(len(frame))
             self.wfile.write(frame)
             return
 
@@ -508,12 +516,15 @@ class CameraRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
             try:
+                LINK_BUDGET.spend(len(first_frame))
                 self._write_mjpeg_frame(first_frame)
                 while not SHUTDOWN_EVENT.is_set() and not camera_locked():
                     frame, seq = worker.get_frame(timeout=3.0, last_seq=last_seq)
                     if frame is None or seq == last_seq:
                         continue
                     last_seq = seq
+                    if not LINK_BUDGET.take(len(frame)):
+                        continue        # over the shared link budget: skip this frame
                     self._write_mjpeg_frame(frame)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
